@@ -6,11 +6,9 @@
 /*********************
  *      INCLUDES
  *********************/
+
 #include "lv_bidi_private.h"
 #include "lv_text_private.h"
-#include "lv_types.h"
-#include "../stdlib/lv_mem.h"
-#include "../stdlib/lv_string.h"
 
 #if LV_USE_BIDI
 
@@ -44,6 +42,7 @@ typedef struct {
 static uint32_t lv_bidi_get_next_paragraph(const char * txt);
 static lv_base_dir_t lv_bidi_get_letter_dir(uint32_t letter);
 static bool lv_bidi_letter_is_weak(uint32_t letter);
+static bool lv_bidi_is_digit_separator(const char * txt, uint32_t pos, uint32_t letter, uint32_t next_letter);
 static bool lv_bidi_letter_is_rtl(uint32_t letter);
 static bool lv_bidi_letter_is_neutral(uint32_t letter);
 
@@ -57,7 +56,7 @@ static lv_base_dir_t bracket_process(lv_bidi_ctx_t * ctx, const char * txt, uint
                                      uint32_t letter,
                                      lv_base_dir_t base_dir);
 static void fill_pos_conv(uint16_t * out, uint16_t len, uint16_t index);
-static uint32_t get_txt_len(const char * txt, uint32_t max_len);
+static uint32_t get_txt_len(const char * txt, uint32_t max_len, uint32_t * byte_len);
 
 /**********************
  *  STATIC VARIABLES
@@ -100,22 +99,21 @@ void lv_bidi_process(const char * str_in, char * str_out, lv_base_dir_t base_dir
     str_out[par_start] = '\0';
 }
 
-/**
- * Auto-detect the direction of a text based on the first strong character
- * @param txt the text to process
- * @return `LV_BASE_DIR_LTR` or `LV_BASE_DIR_RTL`
- */
 lv_base_dir_t lv_bidi_detect_base_dir(const char * txt)
 {
     uint32_t i = 0;
     uint32_t letter;
+    bool found_ltr = false;
     while(txt[i] != '\0') {
         letter = lv_text_encoded_next(txt, &i);
 
         lv_base_dir_t dir;
         dir = lv_bidi_get_letter_dir(letter);
-        if(dir == LV_BASE_DIR_RTL || dir == LV_BASE_DIR_LTR) return dir;
+        if(dir == LV_BASE_DIR_RTL) return LV_BASE_DIR_RTL;
+        if(dir == LV_BASE_DIR_LTR) found_ltr = true;
     }
+
+    if(found_ltr) return LV_BASE_DIR_LTR;
 
     /*If there were no strong char earlier return with the default base dir*/
     if(LV_BIDI_BASE_DIR_DEF == LV_BASE_DIR_AUTO) return LV_BASE_DIR_LTR;
@@ -125,7 +123,7 @@ lv_base_dir_t lv_bidi_detect_base_dir(const char * txt)
 uint16_t lv_bidi_get_logical_pos(const char * str_in, char ** bidi_txt, uint32_t len, lv_base_dir_t base_dir,
                                  uint32_t visual_pos, bool * is_rtl)
 {
-    uint32_t pos_conv_len = get_txt_len(str_in, len);
+    uint32_t pos_conv_len = get_txt_len(str_in, len, NULL);
     char * buf = lv_malloc(len + 1);
     if(buf == NULL) return (uint16_t) -1;
 
@@ -150,7 +148,7 @@ uint16_t lv_bidi_get_logical_pos(const char * str_in, char ** bidi_txt, uint32_t
 uint16_t lv_bidi_get_visual_pos(const char * str_in, char ** bidi_txt, uint16_t len, lv_base_dir_t base_dir,
                                 uint32_t logical_pos, bool * is_rtl)
 {
-    uint32_t pos_conv_len = get_txt_len(str_in, len);
+    uint32_t pos_conv_len = get_txt_len(str_in, len, NULL);
     char * buf = lv_malloc(len + 1);
     if(buf == NULL) return (uint16_t) -1;
 
@@ -190,6 +188,13 @@ void lv_bidi_process_paragraph(const char * str_in, char * str_out, uint32_t len
     uint16_t pos_conv_rd = 0;
     uint16_t pos_conv_wr;
 
+    /*A trailing partial or invalid character can't be processed and would make the byte
+     *and character counts inconsistent, so drop its bytes and zero them in the output*/
+    uint32_t aligned_len;
+    get_txt_len(str_in, len, &aligned_len);
+    if(str_out) lv_memzero(&str_out[aligned_len], len - aligned_len + 1);
+    len = aligned_len;
+
     if(base_dir == LV_BASE_DIR_AUTO) base_dir = lv_bidi_detect_base_dir(str_in);
     if(base_dir == LV_BASE_DIR_RTL) {
         wr = len;
@@ -199,8 +204,6 @@ void lv_bidi_process_paragraph(const char * str_in, char * str_out, uint32_t len
         wr = 0;
         pos_conv_wr = 0;
     }
-
-    if(str_out) str_out[len] = '\0';
 
     lv_base_dir_t dir = base_dir;
 
@@ -272,15 +275,6 @@ void lv_bidi_process_paragraph(const char * str_in, char * str_out, uint32_t len
     }
 }
 
-void lv_bidi_calculate_align(lv_text_align_t * align, lv_base_dir_t * base_dir, const char * txt)
-{
-    if(*base_dir == LV_BASE_DIR_AUTO) *base_dir = lv_bidi_detect_base_dir(txt);
-
-    if(*align == LV_TEXT_ALIGN_AUTO) {
-        if(*base_dir == LV_BASE_DIR_RTL) *align = LV_TEXT_ALIGN_RIGHT;
-        else *align = LV_TEXT_ALIGN_LEFT;
-    }
-}
 
 void lv_bidi_set_custom_neutrals_static(const char * neutrals)
 {
@@ -329,17 +323,25 @@ static lv_base_dir_t lv_bidi_get_letter_dir(uint32_t letter)
  */
 static bool lv_bidi_letter_is_weak(uint32_t letter)
 {
-    uint32_t i = 0;
-    static const char weaks[] = "0123456789";
+    return (letter >= '0' && letter <= '9') ||
+           (letter >= 0x0660 && letter <= 0x0669) ||
+           (letter >= 0x06F0 && letter <= 0x06F9);
+}
+/**
+ * Tell whether a ':' or '/' is between two digits, e.g. in 12:45 or 2024/05/15
+ * @param txt         the text
+ * @param pos         byte index of `letter` in `txt`
+ * @param letter      the letter to check
+ * @param next_letter the letter after `letter`
+ * @return true/false
+ */
+static bool lv_bidi_is_digit_separator(const char * txt, uint32_t pos, uint32_t letter, uint32_t next_letter)
+{
+    if(letter != ':' && letter != '/') return false;
+    if(pos == 0 || lv_bidi_letter_is_weak(next_letter) == false) return false;
 
-    do {
-        uint32_t x = lv_text_encoded_next(weaks, &i);
-        if(letter == x) {
-            return true;
-        }
-    } while(weaks[i] != '\0');
-
-    return false;
+    uint32_t prev_pos = pos;
+    return lv_bidi_letter_is_weak(lv_text_encoded_prev(txt, &prev_pos));
 }
 /**
  * Tell whether a character is RTL or not
@@ -348,6 +350,9 @@ static bool lv_bidi_letter_is_weak(uint32_t letter)
  */
 static bool lv_bidi_letter_is_rtl(uint32_t letter)
 {
+    /* Digits remain weak even when they share the Arabic RTL block. */
+    if(lv_bidi_letter_is_weak(letter)) return false;
+
     if(letter == 0x202E) return true;               /*Unicode of LV_BIDI_RLO*/
 
     /*Check for Persian and Arabic characters [https://en.wikipedia.org/wiki/Arabic_script_in_Unicode]*/
@@ -382,15 +387,19 @@ static bool lv_bidi_letter_is_neutral(uint32_t letter)
     return false;
 }
 
-static uint32_t get_txt_len(const char * txt, uint32_t max_len)
+static uint32_t get_txt_len(const char * txt, uint32_t max_len, uint32_t * byte_len)
 {
     uint32_t len = 0;
     uint32_t i   = 0;
 
-    while(i < max_len && txt[i] != '\0') {
-        lv_text_encoded_next(txt, &i);
+    while(i < max_len) {
+        uint32_t next = i;
+        if(lv_text_encoded_next(txt, &next) == 0 || next > max_len) break;
+        i = next;
         len++;
     }
+
+    if(byte_len) *byte_len = i;
 
     return len;
 }
@@ -512,10 +521,11 @@ static void rtl_reverse(char * dest, const char * src, uint32_t len, uint16_t * 
 
         /*Keep weak letters (numbers) as LTR*/
         if(lv_bidi_letter_is_weak(letter)) {
-            uint32_t last_weak = i;
+            uint32_t last_weak = i + lv_text_encoded_size(&src[i]);
             uint32_t first_weak = i;
             uint16_t pos_conv_last_weak = pos_conv_i;
             uint16_t pos_conv_first_weak = pos_conv_i;
+            uint32_t next_letter = letter;  /*The letter after `letter`, already part of the number*/
             while(i) {
                 letter = lv_text_encoded_prev(src, &i);
                 pos_conv_letter = --pos_conv_i;
@@ -524,29 +534,34 @@ static void rtl_reverse(char * dest, const char * src, uint32_t len, uint16_t * 
 
                 /*Finish on non-weak char*/
                 /*but treat number and currency related chars as weak*/
-                if(lv_bidi_letter_is_weak(letter) == false && letter != '.' && letter != ',' && letter != '$' && letter != '%') {
+                if(lv_bidi_letter_is_weak(letter) == false && letter != '.' && letter != ',' && letter != '$' && letter != '%' &&
+                   lv_bidi_is_digit_separator(src, i, letter, next_letter) == false) {
                     lv_text_encoded_next(src, &i);   /*Rewind one letter*/
                     pos_conv_i++;
                     first_weak = i;
                     pos_conv_first_weak = pos_conv_i;
                     break;
                 }
+                next_letter = letter;
             }
             if(i == 0) {
                 first_weak = 0;
                 pos_conv_first_weak = 0;
             }
 
-            if(dest) lv_memcpy(&dest[wr], &src[first_weak], last_weak - first_weak + 1);
+            if(dest) lv_memcpy(&dest[wr], &src[first_weak], last_weak - first_weak);
             if(pos_conv_out) fill_pos_conv(&pos_conv_out[pos_conv_wr], pos_conv_last_weak - pos_conv_first_weak + 1,
                                                pos_conv_rd_base + pos_conv_first_weak);
-            wr += last_weak - first_weak + 1;
+            wr += last_weak - first_weak;
             pos_conv_wr += pos_conv_last_weak - pos_conv_first_weak + 1;
         }
 
         /*Simply store in reversed order*/
         else {
             uint32_t letter_size = lv_text_encoded_size((const char *)&src[i]);
+
+            if(wr + letter_size > len) break;
+
             /*Swap arithmetical symbols*/
             if(letter_size == 1) {
                 uint32_t new_letter = letter = char_change_to_pair(letter);

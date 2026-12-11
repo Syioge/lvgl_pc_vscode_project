@@ -15,8 +15,7 @@
 
 #include "lv_g2d_utils.h"
 
-#if LV_USE_G2D
-#if LV_USE_DRAW_G2D || LV_USE_ROTATE_G2D
+#if LV_USE_DRAW_G2D
 #include "lv_g2d_buf_map.h"
 #include "lv_draw_g2d.h"
 
@@ -100,7 +99,6 @@ void * g2d_get_handle(void)
     return g2d_handle;
 }
 
-#if LV_USE_ROTATE_G2D
 void g2d_rotate(lv_draw_buf_t * buf1, lv_draw_buf_t * buf2, int32_t width, int32_t height, uint32_t rotation,
                 lv_color_format_t cf)
 {
@@ -112,7 +110,7 @@ void g2d_rotate(lv_draw_buf_t * buf1, lv_draw_buf_t * buf2, int32_t width, int32
     int32_t src_width = width;
     int32_t src_height = height;
     if(has_rotation) {
-        if(rotation == LV_DISPLAY_ROTATION_90 || rotation == LV_DISPLAY_ROTATION_270) {
+        if(rotation == LV_ROTATION_90 || rotation == LV_ROTATION_270) {
             src_width = height;
             src_height = width;
         }
@@ -134,16 +132,16 @@ void g2d_rotate(lv_draw_buf_t * buf1, lv_draw_buf_t * buf2, int32_t width, int32
     enum g2d_rotation g2d_angle = G2D_ROTATION_0;
     if(has_rotation) {
         switch(rotation) {
-            case LV_DISPLAY_ROTATION_0:
+            case LV_ROTATION_0:
                 g2d_angle = G2D_ROTATION_0;
                 break;
-            case LV_DISPLAY_ROTATION_90:
+            case LV_ROTATION_90:
                 g2d_angle = G2D_ROTATION_90;
                 break;
-            case LV_DISPLAY_ROTATION_180:
+            case LV_ROTATION_180:
                 g2d_angle = G2D_ROTATION_180;
                 break;
-            case LV_DISPLAY_ROTATION_270:
+            case LV_ROTATION_270:
                 g2d_angle = G2D_ROTATION_270;
                 break;
             default:
@@ -168,11 +166,9 @@ void g2d_rotate(lv_draw_buf_t * buf1, lv_draw_buf_t * buf2, int32_t width, int32
     g2d_blit(handle, &src_surf, &dst_surf);
     g2d_finish(handle);
 }
-#endif
 
 /**********************
 *   STATIC FUNCTIONS
 **********************/
 
-#endif /*LV_USE_DRAW_G2D || LV_USE_ROTATE_G2D*/
-#endif /*LV_USE_G2D*/
+#endif /*LV_USE_DRAW_G2D*/

@@ -17,7 +17,8 @@
 #include "lv_vg_lite_utils.h"
 #include "lv_vg_lite_grad.h"
 #include "lv_vg_lite_stroke.h"
-#include "../lv_image_decoder_private.h"
+#include "../../image/lv_image_decoder_private.h"
+#include "../../misc/lv_array.h"
 #include "../lv_draw_vector_private.h"
 #include <float.h>
 #include <math.h>
@@ -34,6 +35,11 @@
 
 typedef void * path_drop_data_t;
 typedef void (*path_drop_func_t)(struct _lv_draw_vg_lite_unit_t *, path_drop_data_t);
+
+typedef struct {
+    lv_draw_vg_lite_unit_t * u;
+    lv_opa_t opa;
+} vector_draw_ctx_t;
 
 /**********************
  *  STATIC PROTOTYPES
@@ -57,19 +63,28 @@ static vg_lite_fill_t lv_fill_to_vg(lv_vector_fill_t fill_rule);
  *   GLOBAL FUNCTIONS
  **********************/
 
-void lv_draw_vg_lite_vector(lv_draw_task_t * t, const lv_draw_vector_dsc_t * dsc)
+void lv_draw_vg_lite_vector(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                            const lv_draw_vector_dsc_t * dsc)
 {
+    LV_UNUSED(layer);
+    LV_UNUSED(clip_area);
+
     if(dsc->task_list == NULL)
         return;
 
-    lv_layer_t * layer = dsc->base.layer;
-    if(layer->draw_buf == NULL)
+    lv_layer_t * dsc_layer = dsc->base.layer;
+    if(dsc_layer->draw_buf == NULL) {
         return;
+    }
 
-    lv_draw_vg_lite_unit_t * u = (lv_draw_vg_lite_unit_t *)t->draw_unit;
+    lv_draw_vg_lite_unit_t * u = (lv_draw_vg_lite_unit_t *)draw_unit;
+
+    vector_draw_ctx_t draw_ctx;
+    draw_ctx.u = u;
+    draw_ctx.opa = dsc->opa;
 
     LV_PROFILER_DRAW_BEGIN;
-    lv_vector_for_each_destroy_tasks(dsc->task_list, task_draw_cb, u);
+    lv_vector_for_each_task(dsc->task_list, task_draw_cb, &draw_ctx);
     LV_PROFILER_DRAW_END;
 }
 
@@ -79,13 +94,7 @@ void lv_draw_vg_lite_vector(lv_draw_task_t * t, const lv_draw_vector_dsc_t * dsc
 
 static vg_lite_color_t lv_color32_to_vg(lv_color32_t color, lv_opa_t opa)
 {
-    uint8_t a = LV_OPA_MIX2(color.alpha, opa);
-    if(a < LV_OPA_COVER) {
-        color.red = LV_UDIV255(color.red * a);
-        color.green = LV_UDIV255(color.green * a);
-        color.blue = LV_UDIV255(color.blue * a);
-    }
-    return (uint32_t)a << 24 | (uint32_t)color.blue << 16 | (uint32_t)color.green << 8 | color.red;
+    return lv_vg_lite_paint_color(lv_color_make(color.red, color.green, color.blue), OPA_MIX(color.alpha, opa));
 }
 
 static void draw_fill(lv_draw_vg_lite_unit_t * u,
@@ -123,7 +132,8 @@ static void draw_fill(lv_draw_vg_lite_unit_t * u,
                 /* draw image */
                 vg_lite_buffer_t image_buffer;
                 lv_image_decoder_dsc_t decoder_dsc;
-                if(lv_vg_lite_buffer_open_image(&image_buffer, &decoder_dsc, ctx->fill_dsc.img_dsc.src, false, true)) {
+                if(lv_vg_lite_buffer_open_image(&image_buffer, &decoder_dsc, ctx->fill_dsc.img_dsc.src, false,
+                                                !lv_vg_lite_hw_premultiply())) {
                     /* Calculate pattern matrix. Should start from path bond box, and also apply fill matrix. */
                     vg_lite_matrix_t pattern_matrix = *matrix;
 
@@ -144,7 +154,7 @@ static void draw_fill(lv_draw_vg_lite_unit_t * u,
                         img_dsc = &tmp_dsc;
                     }
 
-                    vg_lite_color_t recolor = lv_vg_lite_image_recolor(&image_buffer, img_dsc);
+                    vg_lite_color_t recolor = lv_vg_lite_image_recolor(&image_buffer, img_dsc, blend, true);
 
                     if(ctx->fill_dsc.img_dsc.colorkey) {
                         lv_vg_lite_set_color_key(ctx->fill_dsc.img_dsc.colorkey);
@@ -160,7 +170,7 @@ static void draw_fill(lv_draw_vg_lite_unit_t * u,
                         VG_LITE_PATTERN_COLOR,
                         0,
                         recolor,
-                        VG_LITE_FILTER_BI_LINEAR);
+                        lv_vg_lite_matrix_get_filter(&pattern_matrix));
 
                     if(ctx->fill_dsc.img_dsc.colorkey) {
                         lv_vg_lite_set_color_key(NULL);
@@ -262,7 +272,9 @@ static void draw_stroke(lv_draw_vg_lite_unit_t * u,
 static void task_draw_cb(void * user_data, const lv_vector_path_t * path, const lv_vector_path_ctx_t * ctx)
 {
     LV_PROFILER_DRAW_BEGIN;
-    lv_draw_vg_lite_unit_t * u = user_data;
+    vector_draw_ctx_t * draw_ctx = user_data;
+    lv_draw_vg_lite_unit_t * u = draw_ctx->u;
+    const lv_opa_t layer_opa = draw_ctx->opa;
     LV_VG_LITE_ASSERT_DEST_BUFFER(&u->target_buffer);
 
     vg_lite_matrix_t matrix = u->global_matrix;
@@ -273,7 +285,7 @@ static void task_draw_cb(void * user_data, const lv_vector_path_t * path, const 
 
     /* clear area */
     if(!path) {
-        vg_lite_color_t c = lv_color32_to_vg(ctx->fill_dsc.color, OPA_MIX(ctx->fill_dsc.opa, u->task_act->opa));
+        vg_lite_color_t c = lv_color32_to_vg(ctx->fill_dsc.color, OPA_MIX(ctx->fill_dsc.opa, layer_opa));
         lv_vg_lite_clear(&u->target_buffer, &scissor_area, c);
         LV_PROFILER_DRAW_END;
         return;
@@ -321,8 +333,6 @@ static void task_draw_cb(void * user_data, const lv_vector_path_t * path, const 
         const lv_area_t bounding_box_area = lv_matrix_transform_area((lv_matrix_t *)&result, &scissor_area);
         lv_vg_lite_path_set_bounding_box_area(lv_vg_path, &bounding_box_area);
     }
-
-    const lv_opa_t layer_opa = u->task_act->opa;
 
     if(ctx->fill_dsc.opa) {
         draw_fill(u, lv_vg_path, ctx, &matrix, &offset, layer_opa);

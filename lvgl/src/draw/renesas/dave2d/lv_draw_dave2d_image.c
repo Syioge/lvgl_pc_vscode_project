@@ -9,7 +9,7 @@
 #include "lv_draw_dave2d.h"
 #if LV_USE_DRAW_DAVE2D
 
-#include "../../lv_image_decoder_private.h"
+#include "../../../image/lv_image_decoder_private.h"
 #include "../../lv_draw_image_private.h"
 
 /*********************
@@ -23,9 +23,9 @@
 /**********************
  *  STATIC PROTOTYPES
  **********************/
-static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_dsc,
+static void img_draw_core(lv_layer_t * layer, const lv_draw_image_dsc_t * draw_dsc,
                           const lv_image_decoder_dsc_t * decoder_dsc, lv_draw_image_sup_t * sup,
-                          const lv_area_t * img_coords, const lv_area_t * clipped_img_area);
+                          const lv_area_t * img_coords, const lv_area_t * clipped_img_area, void * user_data);
 
 /**********************
  *  STATIC VARIABLES
@@ -39,14 +39,14 @@ static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_d
  *   GLOBAL FUNCTIONS
  **********************/
 
-void lv_draw_dave2d_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_dsc,
-                          const lv_area_t * coords)
+void lv_draw_dave2d_image(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                          const lv_draw_image_dsc_t * draw_dsc, const lv_area_t * coords)
 {
     if(!draw_dsc->tile) {
-        lv_draw_image_normal_helper(t, draw_dsc, coords, img_draw_core, NULL);
+        lv_draw_image_normal_helper(layer, clip_area, draw_dsc, coords, img_draw_core, NULL, draw_unit);
     }
     else {
-        lv_draw_image_tiled_helper(t, draw_dsc, coords, img_draw_core, NULL);
+        lv_draw_image_tiled_helper(layer, clip_area, draw_dsc, coords, img_draw_core, NULL, draw_unit);
     }
 }
 
@@ -54,12 +54,12 @@ void lv_draw_dave2d_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_d
  *   STATIC FUNCTIONS
  **********************/
 
-static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_dsc,
+static void img_draw_core(lv_layer_t * layer, const lv_draw_image_dsc_t * draw_dsc,
                           const lv_image_decoder_dsc_t * decoder_dsc, lv_draw_image_sup_t * sup,
-                          const lv_area_t * img_coords, const lv_area_t * clipped_img_area)
+                          const lv_area_t * img_coords, const lv_area_t * clipped_img_area, void * user_data)
 {
 
-    lv_draw_dave2d_unit_t * u = (lv_draw_dave2d_unit_t *)t->draw_unit;
+    lv_draw_dave2d_unit_t * u = (lv_draw_dave2d_unit_t *)user_data;
 
     (void)sup; //remove warning about unused parameter
 
@@ -96,12 +96,12 @@ static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_d
     src_alpha_blend_mode = d2_getalphablendmodesrc(u->d2_handle);
     dst_alpha_blend_mode = d2_getalphablendmodedst(u->d2_handle);
 
-    buffer_area = t->target_layer->buf_area;
+    buffer_area = layer->buf_area;
     draw_area = *img_coords;
     clipped_area = *clipped_img_area;
 
-    x = 0 - t->target_layer->buf_area.x1;
-    y = 0 - t->target_layer->buf_area.y1;
+    x = 0 - layer->buf_area.x1;
+    y = 0 - layer->buf_area.y1;
 
     lv_area_move(&draw_area, x, y);
     lv_area_move(&buffer_area, x, y);
@@ -203,7 +203,7 @@ static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_d
 
     }
 
-    d2_framebuffer_from_layer(u->d2_handle, t->target_layer);
+    d2_framebuffer_from_layer(u->d2_handle, layer);
 
     d2_cliprect(u->d2_handle, (d2_border)clipped_area.x1, (d2_border)clipped_area.y1, (d2_border)clipped_area.x2,
                 (d2_border)clipped_area.y2);
@@ -212,6 +212,12 @@ static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_d
 
     if(LV_COLOR_FORMAT_RGB565 == cf) {
         d2_settextureoperation(u->d2_handle, d2_to_replace, d2_to_copy, d2_to_copy, d2_to_copy);
+    }
+    else if(LV_COLOR_FORMAT_A8 == cf) {
+        d2_settexopparam(u->d2_handle, d2_cc_red, draw_dsc->recolor.red, 0);
+        d2_settexopparam(u->d2_handle, d2_cc_green, draw_dsc->recolor.green, 0);
+        d2_settexopparam(u->d2_handle, d2_cc_blue, draw_dsc->recolor.blue, 0);
+        d2_settextureoperation(u->d2_handle, d2_to_multiply, d2_to_replace, d2_to_replace, d2_to_replace);
     }
     else { //Formats with an alpha channel,
         d2_settextureoperation(u->d2_handle, d2_to_multiply, d2_to_copy, d2_to_copy, d2_to_copy);
@@ -231,18 +237,24 @@ static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_d
         /* TODO */
     }
 
+    /*Avoid a zero width or height quad, otherwise d2_renderquad() divides by zero*/
+    int32_t qw = LV_MAX(header->w - 1, 1);
+    int32_t qh = LV_MAX(header->h - 1, 1);
     lv_point_t p[4] = { //Points in clockwise order
         {0, 0},
-        {header->w - 1, 0},
-        {header->w - 1, header->h - 1},
-        {0, header->h - 1},
+        {qw, 0},
+        {qw, qh},
+        {0, qh},
     };
 
     d2_settexture(u->d2_handle, (void *)src_buf,
                   (d2_s32)(img_stride / lv_color_format_get_size(cf)),
                   header->w,  header->h, lv_draw_dave2d_lv_colour_fmt_to_d2_fmt(cf));
 
-    d2_settexturemode(u->d2_handle, d2_tm_filter);
+    /*Filter only a transformed image with antialiasing: at 1:1 bilinear filtering would only blur it*/
+    bool img_transformed = draw_dsc->rotation != 0 || draw_dsc->scale_x != LV_SCALE_NONE ||
+                           draw_dsc->scale_y != LV_SCALE_NONE;
+    d2_settexturemode(u->d2_handle, img_transformed && draw_dsc->antialias ? d2_tm_filter : 0);
     d2_setfillmode(u->d2_handle, d2_fm_texture);
 
     d2_s32 dxu = D2_FIX16(1);
@@ -291,16 +303,30 @@ static void img_draw_core(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_d
 
     d2_settexturemapping(u->d2_handle, D2_FIX4(p[0].x), D2_FIX4(p[0].y), D2_FIX16(0), D2_FIX16(0), dxu, dxv, dyu,  dyv);
 
-    d2_renderquad(u->d2_handle,
-                  (d2_point)D2_FIX4(p[0].x),
-                  (d2_point)D2_FIX4(p[0].y),
-                  (d2_point)D2_FIX4(p[1].x),
-                  (d2_point)D2_FIX4(p[1].y),
-                  (d2_point)D2_FIX4(p[2].x),
-                  (d2_point)D2_FIX4(p[2].y),
-                  (d2_point)D2_FIX4(p[3].x),
-                  (d2_point)D2_FIX4(p[3].y),
-                  0);
+    /*Small scales can still collapse the quad, and d2_renderquad() divides by zero then*/
+    bool collapsed = (p[0].x == p[1].x && p[0].y == p[1].y && p[2].x == p[3].x && p[2].y == p[3].y) ||
+                     (p[1].x == p[2].x && p[1].y == p[2].y && p[3].x == p[0].x && p[3].y == p[0].y);
+    if(transformed && !collapsed) {
+        d2_renderquad(u->d2_handle,
+                      (d2_point)D2_FIX4(p[0].x),
+                      (d2_point)D2_FIX4(p[0].y),
+                      (d2_point)D2_FIX4(p[1].x),
+                      (d2_point)D2_FIX4(p[1].y),
+                      (d2_point)D2_FIX4(p[2].x),
+                      (d2_point)D2_FIX4(p[2].y),
+                      (d2_point)D2_FIX4(p[3].x),
+                      (d2_point)D2_FIX4(p[3].y),
+                      0);
+    }
+    else if(!transformed) {
+        d2_renderbox(u->d2_handle, (d2_point)D2_FIX4(draw_area.x1), (d2_point)D2_FIX4(draw_area.y1),
+                     (d2_width)D2_FIX4(header->w), (d2_width)D2_FIX4(header->h));
+    }
+
+    /*Draw it now, because the decoder reuses or frees its buffer before the draw task ends*/
+    d2_executerenderbuffer(u->d2_handle, u->renderbuffer, 0);
+    d2_flushframe(u->d2_handle);
+    d2_selectrenderbuffer(u->d2_handle, u->renderbuffer);
 
     d2_setfillmode(u->d2_handle, current_fill_mode);
     d2_settextureoperation(u->d2_handle, a_texture_op, r_texture_op, g_texture_op, b_texture_op);

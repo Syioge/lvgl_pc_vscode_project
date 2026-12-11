@@ -75,7 +75,7 @@ void test_gif_decode_ignore_invisible(void)
 
     lv_gif_set_auto_pause_invisible(gif, true);
 
-    lv_obj_add_flag(gif, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(gif, true);
 
     lv_gif_set_src(gif, "A:src/test_assets/totoro_transparent.gif");
 
@@ -83,7 +83,7 @@ void test_gif_decode_ignore_invisible(void)
 
     lv_gif_set_auto_pause_invisible(gif, false);
 
-    lv_obj_remove_flag(gif, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(gif, false);
 
     lv_gif_set_src(gif, "A:src/test_assets/totoro_transparent.gif");
 
@@ -142,6 +142,19 @@ void test_gif_pause_and_resume(void)
     TEST_ASSERT_EQUAL(10, lv_gif_get_current_frame_index(gif));
 }
 
+static void wait_for_frame(lv_obj_t * gif, int32_t target_frame)
+{
+    uint32_t max_iterations = 100;
+    uint32_t i = 0;
+
+    while(lv_gif_get_current_frame_index(gif) < target_frame) {
+        lv_test_wait(10);
+        TEST_ASSERT_MESSAGE(++i < max_iterations, "Timeout waiting for GIF frame");
+    }
+
+    lv_gif_pause(gif);
+}
+
 void test_gif_blend_to_xrgb8888(void)
 {
     lv_obj_t * gif = create_gif_image("A:src/test_assets/totoro_transparent.gif");
@@ -149,6 +162,10 @@ void test_gif_blend_to_xrgb8888(void)
     lv_gif_set_color_format(gif, LV_COLOR_FORMAT_XRGB8888);
 
     TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_xrgb8888.png");
+
+    wait_for_frame(gif, 5);
+
+    TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_xrgb8888_frame_5.png");
 }
 
 void test_gif_blend_to_argb8888(void)
@@ -158,6 +175,10 @@ void test_gif_blend_to_argb8888(void)
     lv_gif_set_color_format(gif, LV_COLOR_FORMAT_ARGB8888);
 
     TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_argb8888.png");
+
+    wait_for_frame(gif, 5);
+
+    TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_argb8888_frame_5.png");
 
     gif = create_gif_image("A:src/test_assets/totoro_no_transparency.gif");
 
@@ -180,6 +201,10 @@ void test_gif_blend_to_rgb565(void)
 
     TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_rgb565.png");
 
+    wait_for_frame(gif, 5);
+
+    TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_rgb565_frame_5.png");
+
     gif = create_gif_image("A:src/test_assets/totoro_no_transparency.gif");
 
     lv_gif_set_color_format(gif, LV_COLOR_FORMAT_RGB565);
@@ -200,6 +225,10 @@ void test_gif_blend_to_rgb888(void)
     lv_gif_set_color_format(gif, LV_COLOR_FORMAT_RGB888);
 
     TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_rgb888.png");
+
+    wait_for_frame(gif, 5);
+
+    TEST_ASSERT_EQUAL_SCREENSHOT("libs/gif_rgb888_frame_5.png");
 
     gif = create_gif_image("A:src/test_assets/totoro_no_transparency.gif");
 
@@ -255,6 +284,43 @@ void test_gif_src_type_variable(void)
 
     bool opened = lv_gif_is_loaded(gif);
     TEST_ASSERT_TRUE(opened);
+}
+
+/* 1x1 GIF89a. Byte 23 is the LZW minimum code size, which the spec limits to 2..8 */
+static uint8_t gif_1px_map[] = {
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B
+};
+
+static void play_gif_with_lzw_code_size(uint8_t code_size)
+{
+    gif_1px_map[23] = code_size;
+
+    lv_image_dsc_t dsc = {
+        .header.cf = LV_COLOR_FORMAT_RAW,
+        .data = gif_1px_map,
+        .data_size = sizeof(gif_1px_map),
+    };
+
+    lv_obj_t * gif = lv_gif_create(active_screen);
+    lv_obj_add_event_cb(gif, event_handler, LV_EVENT_READY, NULL);
+    lv_gif_set_src(gif, &dsc);
+    lv_refr_now(NULL);
+    lv_obj_delete(gif);
+}
+
+void test_gif_invalid_lzw_code_size(void)
+{
+    /* Valid control: decodes the only frame and reports the end of the animation */
+    play_gif_with_lzw_code_size(2);
+    TEST_ASSERT_TRUE(event_triggered);
+
+    /* Out of range values must be rejected instead of indexing/overflowing the
+     * decoder's fixed-size tables (caught by ASan without the range check) */
+    play_gif_with_lzw_code_size(1);
+    play_gif_with_lzw_code_size(9);
+    play_gif_with_lzw_code_size(14);
+    play_gif_with_lzw_code_size(0xFF);
 }
 
 void test_gif_restart_not_loaded(void)

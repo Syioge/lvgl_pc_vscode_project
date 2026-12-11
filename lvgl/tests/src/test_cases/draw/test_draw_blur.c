@@ -5,6 +5,19 @@
 
 #include "unity/unity.h"
 
+/* NanoVG's GPU rasterization produces blur edges that differ between architectures
+ * beyond a usable tolerance, so it keeps a per-architecture reference set. The SW
+ * renderer is architecture-stable and shares a single reference image. */
+#if LV_USE_DRAW_NANOVG
+    #ifndef NON_AMD64_BUILD
+        #define REF_IMG_EXT ".nvg.lp64.png"
+    #else
+        #define REF_IMG_EXT ".nvg.lp32.png"
+    #endif
+#else
+    #define REF_IMG_EXT ".png"
+#endif
+
 void setUp(void)
 {
     /* Function run before every test */
@@ -25,7 +38,7 @@ static void small_canvas_render(const char * name_sub, lv_color_format_t cf, voi
                                 uint32_t corner_radius)
 {
     lv_obj_t * canvas = lv_canvas_create(lv_screen_active());
-    lv_canvas_set_buffer(canvas, canvas_buf, CANVAS_WIDTH, CANVAS_HEIGHT, cf);
+    lv_canvas_set_buffer(canvas, lv_draw_buf_align(canvas_buf, cf), CANVAS_WIDTH, CANVAS_HEIGHT, cf);
     lv_canvas_fill_bg(canvas, lv_color_hex3(0xccc), LV_OPA_COVER);
 
     lv_layer_t layer;
@@ -114,7 +127,7 @@ void test_blur(void)
         small_canvas_render("argb8888", LV_COLOR_FORMAT_ARGB8888, canvas_buf[19], 60, radius_current);
 
         char buf[128];
-        lv_snprintf(buf, sizeof(buf), "draw/draw_blur_corner_%u.png", radius_current);
+        lv_snprintf(buf, sizeof(buf), "draw/draw_blur_corner_%u" REF_IMG_EXT, radius_current);
         TEST_ASSERT_EQUAL_SCREENSHOT(buf);
     }
 }

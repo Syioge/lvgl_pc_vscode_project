@@ -25,7 +25,7 @@
 #include <SDL.h>
 
 #include "hal/hal.h"
-
+#include "ui/ui.h"
 /*********************
  *      DEFINES
  *********************/
@@ -52,14 +52,7 @@
 
 #if LV_USE_OS != LV_OS_FREERTOS
 
-static lv_obj_t * label;
-static void slider_event_cb(lv_event_t * e)
-{
-    lv_obj_t * slider = lv_event_get_target_obj(e);
-    /*Refresh the text*/
-    lv_label_set_text_fmt(label, "%" LV_PRId32, lv_slider_get_value(slider));
-    lv_obj_align_to(label, slider, LV_ALIGN_OUT_TOP_MID, 0, -15);    /*Align top of the slider*/
-}
+#define ACCENT lv_color_hex(0x6366f1)
 
 int main(int argc, char **argv)
 {
@@ -70,18 +63,14 @@ int main(int argc, char **argv)
   lv_init();
 
   /*Initialize the HAL (display, input devices, tick) for LVGL*/
-  sdl_hal_init(320, 240);
+  sdl_hal_init(800, 480);
+  // lv_demo_keypad_encoder();
+  lv_demo_widgets();
+  // lv_demo_music();
+  // lv_demo_stress();
 
-  /*Create a slider in the center of the display*/
-  lv_obj_t * slider = lv_slider_create(lv_screen_active());
-  lv_obj_set_width(slider, 200);                          /*Set the width*/
-  lv_obj_center(slider);                                  /*Align to the center of the parent (screen)*/
-  lv_obj_add_event_cb(slider, slider_event_cb, LV_EVENT_VALUE_CHANGED, NULL);     /*Assign an event function*/
-  /*Create a label above the slider*/
-  label = lv_label_create(lv_screen_active());
-  lv_label_set_text(label, "0");
-  lv_obj_align_to(label, slider, LV_ALIGN_OUT_TOP_MID, 0, -15);    /*Align top of the slider*/
-
+  ui_init();
+  
   while(1) {
     /* oeriodically call the lv_task handler.
      * It could be done in a timer interrupt or an OS task too.*/

@@ -9,12 +9,13 @@
 
 #include "lv_nuttx_image_cache.h"
 #include "../../core/lv_global.h"
-#include "../../../lvgl.h"
+#include "../../lvgl_public.h"
 
 #if LV_USE_NUTTX
 
 #include "../../draw/lv_draw_buf_private.h"
 #include <stdlib.h>
+#include <unistd.h>
 
 #ifdef __NuttX__
     #include <nuttx/mm/mm.h>

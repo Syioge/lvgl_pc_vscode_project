@@ -14,7 +14,7 @@
 #include "lv_nanovg_utils.h"
 #include "lv_nanovg_math.h"
 #include "lv_nanovg_image_cache.h"
-#include "../lv_image_decoder_private.h"
+#include "../../image/lv_image_decoder_private.h"
 #include "../lv_draw_image_private.h"
 
 /*********************
@@ -30,6 +30,7 @@
 **********************/
 
 static void image_dsc_to_matrix(lv_matrix_t * matrix, int32_t x, int32_t y, const lv_draw_image_dsc_t * dsc);
+static inline void apply_recolor(NVGpaint * paint, const lv_draw_image_dsc_t * dsc);
 static bool is_power_of_2(uint32_t num);
 static void fill_repeat_tile_image(
     lv_draw_nanovg_unit_t * u,
@@ -52,18 +53,23 @@ static void fill_repeat_tile_image(
 *   GLOBAL FUNCTIONS
 **********************/
 
-void lv_draw_nanovg_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, const lv_area_t * coords,
-                          int image_handle)
+void lv_draw_nanovg_image(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                          const lv_draw_image_dsc_t * dsc, const lv_area_t * coords, int image_handle)
 {
     LV_PROFILER_DRAW_BEGIN;
 
-    lv_area_t clip_area;
-    if(!lv_area_intersect(&clip_area, &t->_real_area, &t->clip_area)) {
+    LV_UNUSED(layer);
+
+    lv_area_t real_area;
+    lv_draw_image_get_transformed_area(&real_area, dsc, coords);
+
+    lv_area_t clipped_area;
+    if(!lv_area_intersect(&clipped_area, &real_area, clip_area)) {
         LV_PROFILER_DRAW_END;
         return;
     }
 
-    lv_draw_nanovg_unit_t * u = (lv_draw_nanovg_unit_t *)t->draw_unit;
+    lv_draw_nanovg_unit_t * u = (lv_draw_nanovg_unit_t *)draw_unit;
 
     /* Use coords as the fallback image width and height */
     const uint32_t img_w = dsc->header.w ? dsc->header.w : lv_area_get_width(coords);
@@ -88,7 +94,7 @@ void lv_draw_nanovg_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, c
             }
         }
 
-        image_handle = lv_nanovg_image_cache_get_handle(u, dsc->src, lv_color_to_32(dsc->recolor, dsc->opa), image_flags, NULL);
+        image_handle = lv_nanovg_image_cache_get_handle(u, dsc->src, image_flags, NULL);
     }
 
     if(image_handle < 0) {
@@ -134,6 +140,8 @@ void lv_draw_nanovg_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, c
 
     NVGpaint paint = nvgImagePattern(u->vg, img_ofs_x, img_ofs_y, img_w, img_h, 0, image_handle,
                                      dsc->opa / (float)LV_OPA_COVER);
+    apply_recolor(&paint, dsc);
+
     nvgFillPaint(u->vg, paint);
     nvgFill(u->vg);
 
@@ -143,6 +151,24 @@ void lv_draw_nanovg_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, c
 /**********************
 *   STATIC FUNCTIONS
 **********************/
+
+/**
+ * Apply GPU-side recolor to an image paint. The recolor is performed in the
+ * fragment shader, so the original texture stays untouched and shared in the
+ * cache; recolor animations only cost a uniform update instead of a per-frame
+ * CPU recolor + texture upload.
+ */
+static inline void apply_recolor(NVGpaint * paint, const lv_draw_image_dsc_t * dsc)
+{
+    if(dsc->recolor_opa <= LV_OPA_MIN) {
+        return;
+    }
+
+    paint->recolor = nvgRGBA(dsc->recolor.red,
+                             dsc->recolor.green,
+                             dsc->recolor.blue,
+                             dsc->recolor_opa);
+}
 
 static void image_dsc_to_matrix(lv_matrix_t * matrix, int32_t x, int32_t y, const lv_draw_image_dsc_t * dsc)
 {
@@ -211,6 +237,7 @@ static void fill_repeat_tile_image(
                 lv_nanovg_path_append_rect(u->vg, img_ofs_x, img_ofs_y, img_w, img_h, 0);
                 NVGpaint paint = nvgImagePattern(u->vg, img_ofs_x, img_ofs_y, img_w, img_h, 0, image_handle,
                                                  dsc->opa / (float)LV_OPA_COVER);
+                apply_recolor(&paint, dsc);
                 nvgFillPaint(u->vg, paint);
                 nvgFill(u->vg);
             }

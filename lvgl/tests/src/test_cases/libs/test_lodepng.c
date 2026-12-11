@@ -8,6 +8,11 @@
 void setUp(void)
 {
     /* Function run before every test */
+    /* Temporarily remove other PNG decoders to make sure lodepng is used */
+    lv_libpng_deinit();
+#if LV_USE_FFMPEG
+    lv_ffmpeg_deinit();
+#endif
 }
 
 void tearDown(void)
@@ -60,7 +65,7 @@ void test_lodepng_1(void)
 
     TEST_ASSERT_EQUAL_SCREENSHOT("libs/png_1.png");
 
-    size_t mem_before = lv_test_get_free_mem();
+    size_t allocs_before = lv_test_get_allocation_count();
     for(uint32_t i = 0; i < 20; i++) {
         create_images();
 
@@ -70,10 +75,20 @@ void test_lodepng_1(void)
 
     TEST_ASSERT_EQUAL_SCREENSHOT("libs/png_1.png");
 
-    TEST_ASSERT_MEM_LEAK_LESS_THAN(mem_before, 112);
+    TEST_ASSERT_NO_MEM_LEAK(allocs_before);
 
     /* Re-add libpng decoder */
     lv_libpng_init();
 }
+
+void test_lodepng_no_crash_with_16bit(void)
+{
+    /*LodePNG should return a custom error code (116) as it's crash with 16 bit/channel images.
+     *(Consider upstreaming the changes)*/
+    lv_obj_t * img = lv_image_create(lv_screen_active());
+    lv_image_set_src(img, "A:src/test_assets/test_16bit_per_channel.png");
+    lv_refr_now(NULL);
+}
+
 
 #endif

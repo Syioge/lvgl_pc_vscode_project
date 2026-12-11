@@ -7,13 +7,12 @@
  *      INCLUDES
  *********************/
 #include "lv_tabview_private.h"
-#include "../../core/lv_obj_class_private.h"
-#include "../../lvgl.h"
 
 #if LV_USE_TABVIEW
 
-#include "../../misc/lv_assert.h"
+#include "../../core/lv_obj_class_private.h"
 #include "../../indev/lv_indev_private.h"
+#include "../../core/lv_obj_style_internal.h"
 
 /*********************
  *      DEFINES
@@ -31,6 +30,9 @@ static void lv_tabview_constructor(const lv_obj_class_t * class_p, lv_obj_t * ob
 static void lv_tabview_event(const lv_obj_class_t * class_p, lv_event_t * e);
 static void button_clicked_event_cb(lv_event_t * e);
 static void cont_scroll_end_event_cb(lv_event_t * e);
+static void cont_size_changed_event_cb(lv_event_t * e);
+static void set_active(lv_obj_t * obj, uint32_t idx, lv_anim_enable_t anim_en);
+static void scroll_to_tab(lv_obj_t * obj, uint32_t idx, lv_anim_enable_t anim_en);
 
 #if LV_USE_OBJ_PROPERTY
 static void lv_tabview_set_tab_active_property(lv_obj_t * obj, uint32_t idx)
@@ -93,7 +95,7 @@ lv_obj_t * lv_tabview_create(lv_obj_t * parent)
 
 lv_obj_t * lv_tabview_add_tab(lv_obj_t * obj, const char * name)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return NULL);
     lv_obj_t * cont = lv_tabview_get_content(obj);
 
     lv_obj_t * page = lv_obj_create(cont);
@@ -123,7 +125,7 @@ lv_obj_t * lv_tabview_add_tab(lv_obj_t * obj, const char * name)
 
 void lv_tabview_set_tab_text(lv_obj_t * obj, uint32_t idx, const char * new_name)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return);
 
     lv_obj_t * tab_bar = lv_tabview_get_tab_bar(obj);
     lv_obj_t * button = lv_obj_get_child_by_type(tab_bar, idx, &lv_button_class);
@@ -135,7 +137,8 @@ void lv_tabview_set_tab_text(lv_obj_t * obj, uint32_t idx, const char * new_name
 
 lv_obj_t * lv_tabview_set_tab_translation_tag(lv_obj_t * obj, const char * tag)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return NULL);
+    LV_CHECK_ARG(tag != NULL && tag[0] != '\0', return NULL);
 
     lv_obj_t * page = lv_tabview_add_tab(obj, NULL);
     lv_obj_t * button = lv_tabview_get_tab_button(obj, -1);
@@ -149,52 +152,17 @@ lv_obj_t * lv_tabview_set_tab_translation_tag(lv_obj_t * obj, const char * tag)
 
 void lv_tabview_set_active(lv_obj_t * obj, uint32_t idx, lv_anim_enable_t anim_en)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
-    lv_tabview_t * tabview = (lv_tabview_t *)obj;
+    LV_CHECK_OBJ(obj, MY_CLASS, return);
 
-    tabview->tab_cur = idx;
-
-    lv_obj_t * cont = lv_tabview_get_content(obj);
-    lv_obj_t * tab_bar = lv_tabview_get_tab_bar(obj);
-
-    uint32_t tab_cnt = lv_tabview_get_tab_count(obj);
-    if(idx >= tab_cnt) return;
-
-    /*To be sure lv_obj_get_content_width will return valid value*/
-    if(cont == NULL) return;
-
+    /*Fails inside a layout update, but the sizes are already final there*/
     lv_obj_update_layout(obj);
 
-    if((tabview->tab_pos & LV_DIR_VER) != 0) {
-        int32_t gap = lv_obj_get_style_pad_column(cont, LV_PART_MAIN);
-        int32_t w = lv_obj_get_content_width(cont);
-        if(lv_obj_get_style_base_dir(obj, LV_PART_MAIN) != LV_BASE_DIR_RTL) {
-            lv_obj_scroll_to_x(cont, idx * (gap + w), anim_en);
-        }
-        else {
-            int32_t id_rtl = -(int32_t)idx;
-            lv_obj_scroll_to_x(cont, (gap + w) * id_rtl, anim_en);
-        }
-    }
-    else {
-        int32_t gap = lv_obj_get_style_pad_row(cont, LV_PART_MAIN);
-        int32_t h = lv_obj_get_content_height(cont);
-        lv_obj_scroll_to_y(cont, idx * (gap + h), anim_en);
-    }
-
-    uint32_t i = 0;
-    lv_obj_t * button = lv_obj_get_child_by_type(tab_bar, i, &lv_button_class);
-    while(button) {
-        lv_obj_set_state(button, LV_STATE_CHECKED, i == idx);
-        i++;
-        button = lv_obj_get_child_by_type(tab_bar, (int32_t)i, &lv_button_class);
-    }
-
+    set_active(obj, idx, anim_en);
 }
 
 void lv_tabview_set_tab_bar_position(lv_obj_t * obj, lv_dir_t dir)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return);
     lv_tabview_t * tabview = (lv_tabview_t *)obj;
 
     switch(dir) {
@@ -265,7 +233,7 @@ void lv_tabview_set_tab_bar_position(lv_obj_t * obj, lv_dir_t dir)
 
 void lv_tabview_set_tab_bar_size(lv_obj_t * obj, int32_t size)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return);
     lv_tabview_t * tabview = (lv_tabview_t *)obj;
 
     lv_obj_t * tab_bar = lv_tabview_get_tab_bar(obj);
@@ -280,38 +248,41 @@ void lv_tabview_set_tab_bar_size(lv_obj_t * obj, int32_t size)
 
 uint32_t lv_tabview_get_tab_active(lv_obj_t * obj)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return 0);
     lv_tabview_t * tabview = (lv_tabview_t *)obj;
     return tabview->tab_cur;
 }
 
 lv_obj_t * lv_tabview_get_tab_button(lv_obj_t * obj, int32_t idx)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return NULL);
 
     return lv_obj_get_child_by_type(lv_tabview_get_tab_bar(obj), idx, &lv_button_class);
 }
 
 uint32_t lv_tabview_get_tab_count(lv_obj_t * obj)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return 0);
     lv_obj_t * tab_bar = lv_tabview_get_tab_bar(obj);
     return lv_obj_get_child_count_by_type(tab_bar, &lv_button_class);
 }
 
-lv_obj_t * lv_tabview_get_content(lv_obj_t * tv)
+lv_obj_t * lv_tabview_get_content(lv_obj_t * obj)
 {
-    return lv_obj_get_child(tv, 1);
+    LV_CHECK_OBJ(obj, MY_CLASS, return NULL);
+
+    return lv_obj_get_child(obj, 1);
 }
 
-lv_obj_t * lv_tabview_get_tab_bar(lv_obj_t * tv)
+lv_obj_t * lv_tabview_get_tab_bar(lv_obj_t * obj)
 {
-    return lv_obj_get_child(tv, 0);
+    LV_CHECK_OBJ(obj, MY_CLASS, return NULL);
+    return lv_obj_get_child(obj, 0);
 }
 
 lv_dir_t lv_tabview_get_tab_bar_position(lv_obj_t * obj)
 {
-    LV_ASSERT_OBJ(obj, MY_CLASS);
+    LV_CHECK_OBJ(obj, MY_CLASS, return 0);
     lv_tabview_t * tabview = (lv_tabview_t *)obj;
     return tabview->tab_pos;
 }
@@ -334,8 +305,8 @@ static void lv_tabview_constructor(const lv_obj_class_t * class_p, lv_obj_t * ob
     cont = lv_obj_create(obj);
     lv_obj_set_flex_flow(cont, LV_FLEX_FLOW_ROW);
 
-    lv_obj_add_event_cb(cont, cont_scroll_end_event_cb, LV_EVENT_LAYOUT_CHANGED, NULL);
     lv_obj_add_event_cb(cont, cont_scroll_end_event_cb, LV_EVENT_SCROLL_END, NULL);
+    lv_obj_add_event_cb(cont, cont_size_changed_event_cb, LV_EVENT_SIZE_CHANGED, NULL);
     lv_obj_set_scrollbar_mode(cont, LV_SCROLLBAR_MODE_OFF);
 
     const lv_dir_t default_direction = LV_DIR_TOP;
@@ -348,22 +319,81 @@ static void lv_tabview_constructor(const lv_obj_class_t * class_p, lv_obj_t * ob
     }
     lv_tabview_set_tab_bar_position(obj, default_direction);
 
-    lv_obj_add_flag(cont, LV_OBJ_FLAG_SCROLL_ONE);
-    lv_obj_remove_flag(cont, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_scroll_one(cont, true);
+    lv_obj_set_scroll_on_focus(cont, false);
+}
+
+/*The part of `lv_tabview_set_active()` that assumes the sizes are final. The scroll end
+ *event can come from inside the layout pass, where updating the layout is not allowed.*/
+static void set_active(lv_obj_t * obj, uint32_t idx, lv_anim_enable_t anim_en)
+{
+    lv_tabview_t * tabview = (lv_tabview_t *)obj;
+
+    tabview->tab_cur = idx;
+
+    lv_obj_t * cont = lv_tabview_get_content(obj);
+    lv_obj_t * tab_bar = lv_tabview_get_tab_bar(obj);
+
+    uint32_t tab_cnt = lv_tabview_get_tab_count(obj);
+    if(idx >= tab_cnt) return;
+
+    /*To be sure lv_obj_get_content_width will return valid value*/
+    if(cont == NULL) return;
+
+    scroll_to_tab(obj, idx, anim_en);
+
+    uint32_t i = 0;
+    lv_obj_t * button = lv_obj_get_child_by_type(tab_bar, i, &lv_button_class);
+    while(button) {
+        lv_obj_set_state(button, LV_STATE_CHECKED, i == idx);
+        i++;
+        button = lv_obj_get_child_by_type(tab_bar, (int32_t)i, &lv_button_class);
+    }
+}
+
+/**
+ * Scroll the content so that a tab is in view. It reads the current sizes and doesn't
+ * resolve the layout, so it is safe to call from a layout driven event.
+ * @param obj       pointer to a tabview
+ * @param idx       index of the tab to scroll to
+ * @param anim_en   LV_ANIM_ON to scroll there with an animation
+ */
+static void scroll_to_tab(lv_obj_t * obj, uint32_t idx, lv_anim_enable_t anim_en)
+{
+    lv_tabview_t * tabview = (lv_tabview_t *)obj;
+    lv_obj_t * cont = lv_tabview_get_content(obj);
+    if(cont == NULL) return;
+
+    if((tabview->tab_pos & LV_DIR_VER) != 0) {
+        int32_t gap = lv_obj_get_style_pad_column_internal(cont, LV_PART_MAIN);
+        int32_t w = lv_obj_get_content_width(cont);
+        if(lv_obj_get_style_base_dir_internal(obj, LV_PART_MAIN) != LV_BASE_DIR_RTL) {
+            lv_obj_scroll_to_x(cont, idx * (gap + w), anim_en);
+        }
+        else {
+            int32_t id_rtl = -(int32_t)idx;
+            lv_obj_scroll_to_x(cont, (gap + w) * id_rtl, anim_en);
+        }
+    }
+    else {
+        int32_t gap = lv_obj_get_style_pad_row_internal(cont, LV_PART_MAIN);
+        int32_t h = lv_obj_get_content_height(cont);
+        lv_obj_scroll_to_y(cont, idx * (gap + h), anim_en);
+    }
 }
 
 static void lv_tabview_event(const lv_obj_class_t * class_p, lv_event_t * e)
 {
     LV_UNUSED(class_p);
-    lv_result_t res = lv_obj_event_base(&lv_tabview_class, e);
-    if(res != LV_RESULT_OK) return;
+    lv_obj_event_base(&lv_tabview_class, e);
+}
 
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_obj_t * target = lv_event_get_current_target(e);
-
-    if(code == LV_EVENT_SIZE_CHANGED) {
-        lv_tabview_set_active(target, lv_tabview_get_tab_active(target), LV_ANIM_OFF);
-    }
+/*The content, not the tabview, is what scrolls. Moving or resizing the tab bar resizes
+ *only the content, so listen to that. The new size is already applied here.*/
+static void cont_size_changed_event_cb(lv_event_t * e)
+{
+    lv_obj_t * tv = lv_obj_get_parent(lv_event_get_current_target(e));
+    scroll_to_tab(tv, lv_tabview_get_tab_active(tv), LV_ANIM_OFF);
 }
 
 static void button_clicked_event_cb(lv_event_t * e)
@@ -397,10 +427,7 @@ static void cont_scroll_end_event_cb(lv_event_t * e)
 
     lv_obj_t * tv = lv_obj_get_parent(cont);
     lv_tabview_t * tv_obj = (lv_tabview_t *)tv;
-    if(code == LV_EVENT_LAYOUT_CHANGED) {
-        lv_tabview_set_active(tv, lv_tabview_get_tab_active(tv), LV_ANIM_OFF);
-    }
-    else if(code == LV_EVENT_SCROLL_END) {
+    if(code == LV_EVENT_SCROLL_END) {
         lv_indev_t * indev = lv_indev_active();
         if(indev && indev->state == LV_INDEV_STATE_PRESSED) {
             return;
@@ -412,7 +439,7 @@ static void cont_scroll_end_event_cb(lv_event_t * e)
         int32_t t;
         if((tv_obj->tab_pos & LV_DIR_VER) != 0) {
             int32_t w = lv_obj_get_content_width(cont);
-            if(lv_obj_get_style_base_dir(tv, LV_PART_MAIN) == LV_BASE_DIR_RTL)  t = -(p.x - w / 2) / w;
+            if(lv_obj_get_style_base_dir_internal(tv, LV_PART_MAIN) == LV_BASE_DIR_RTL)  t = -(p.x - w / 2) / w;
             else t = (p.x + w / 2) / w;
         }
         else {
@@ -426,10 +453,10 @@ static void cont_scroll_end_event_cb(lv_event_t * e)
 
         /*If not scrolled by an indev set the tab immediately*/
         if(lv_indev_active()) {
-            lv_tabview_set_active(tv, t, LV_ANIM_ON);
+            set_active(tv, t, LV_ANIM_ON);
         }
         else {
-            lv_tabview_set_active(tv, t, LV_ANIM_OFF);
+            set_active(tv, t, LV_ANIM_OFF);
         }
 
         if(new_tab) lv_obj_send_event(tv, LV_EVENT_VALUE_CHANGED, NULL);

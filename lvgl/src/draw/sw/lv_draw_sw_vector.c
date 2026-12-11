@@ -6,21 +6,22 @@
 /*********************
  *      INCLUDES
  *********************/
-#include "../lv_image_decoder_private.h"
+#include "../../image/lv_image_decoder_private.h"
 #include "../lv_draw_vector_private.h"
 #include "../lv_draw_private.h"
 #include "lv_draw_sw.h"
 
-#if LV_USE_VECTOR_GRAPHIC && LV_USE_THORVG
-#if LV_USE_THORVG_EXTERNAL
-    #include <thorvg_capi.h>
-#else
+#if LV_USE_DRAW_SW && LV_USE_VECTOR_GRAPHIC && LV_USE_THORVG
+#if LV_USE_THORVG_INTERNAL
     #include "../../libs/thorvg/thorvg_capi.h"
+#else
+    #include <thorvg_capi.h>
 #endif
-#include "../../stdlib/lv_string.h"
 #include "blend/lv_draw_sw_blend_private.h"
 #include "blend/lv_draw_sw_blend_to_rgb565.h"
 #include "blend/lv_draw_sw_blend_to_rgb888.h"
+#include "blend/lv_draw_sw_blend_to_a8.h"
+#include "blend/lv_draw_sw_blend_to_argb8888.h"
 
 /*********************
  *      DEFINES
@@ -75,7 +76,7 @@ static void lv_color_to_tvg(_tvg_color * color, const lv_color32_t * c, lv_opa_t
     color->r = c->red;
     color->g = c->green;
     color->b = c->blue;
-    color->a = LV_OPA_MIX2(c->alpha, opa);
+    color->a = LV_UDIV255(c->alpha * opa);
 }
 
 static void lv_matrix_to_tvg(Tvg_Matrix * tm, const lv_matrix_t * m)
@@ -413,6 +414,11 @@ static void _blend_draw_buf(lv_draw_buf_t * draw_buf, const lv_area_t * dst_area
     fill_dsc.src_area  = *src_area;
 
     switch(draw_buf->header.cf) {
+#if LV_DRAW_SW_SUPPORT_ARGB8888
+        case LV_COLOR_FORMAT_ARGB8888:
+            lv_draw_sw_blend_image_to_argb8888(&fill_dsc);
+            break;
+#endif
 #if LV_DRAW_SW_SUPPORT_RGB565
         case LV_COLOR_FORMAT_RGB565:
         case LV_COLOR_FORMAT_RGB565A8:
@@ -424,8 +430,59 @@ static void _blend_draw_buf(lv_draw_buf_t * draw_buf, const lv_area_t * dst_area
             lv_draw_sw_blend_image_to_rgb888(&fill_dsc, 3);
             break;
 #endif
+#if LV_DRAW_SW_SUPPORT_A8
+        case LV_COLOR_FORMAT_A8:
+            lv_draw_sw_blend_image_to_a8(&fill_dsc);
+            break;
+#endif
         default:
             break;
+    }
+}
+
+static bool _reads_destination(lv_ll_t * task_list)
+{
+    lv_draw_vector_subtask_t * task;
+    LV_LL_READ(task_list, task) {
+        if(task->ctx.blend_mode != LV_VECTOR_BLEND_SRC_OVER) return true;
+    }
+    return false;
+}
+
+static void _premultiply_into(lv_draw_buf_t * dest, const lv_draw_buf_t * src, int32_t width, int32_t height)
+{
+    for(int32_t y = 0; y < height; y++) {
+        const lv_color32_t * src_row = (const lv_color32_t *)(src->data + y * src->header.stride);
+        lv_color32_t * dest_row = (lv_color32_t *)(dest->data + y * dest->header.stride);
+        for(int32_t x = 0; x < width; x++) {
+            dest_row[x] = src_row[x];
+            lv_color_premultiply(&dest_row[x]);
+        }
+    }
+}
+
+/* Only the pixels ThorVG changed are written back: un-premultiplying the
+ * others wouldn't always give their original value. */
+static void _unpremultiply_changed_into(lv_draw_buf_t * dest, const lv_draw_buf_t * src, int32_t width,
+                                        int32_t height)
+{
+    for(int32_t y = 0; y < height; y++) {
+        const lv_color32_t * src_row = (const lv_color32_t *)(src->data + y * src->header.stride);
+        lv_color32_t * dest_row = (lv_color32_t *)(dest->data + y * dest->header.stride);
+        for(int32_t x = 0; x < width; x++) {
+            lv_color32_t old = dest_row[x];
+            lv_color_premultiply(&old);
+            lv_color32_t c = src_row[x];
+            if(lv_color32_eq(old, c)) continue;
+
+            uint32_t a = c.alpha;
+            if(a != LV_OPA_COVER && a != LV_OPA_TRANSP) {
+                c.red = (uint8_t)LV_MIN(255, (c.red * 255 + a / 2) / a);
+                c.green = (uint8_t)LV_MIN(255, (c.green * 255 + a / 2) / a);
+                c.blue = (uint8_t)LV_MIN(255, (c.blue * 255 + a / 2) / a);
+            }
+            dest_row[x] = c;
+        }
     }
 }
 
@@ -478,15 +535,15 @@ static void _task_draw_cb(void * ctx, const lv_vector_path_t * path, const lv_ve
  *   GLOBAL FUNCTIONS
  **********************/
 
-void lv_draw_sw_vector(lv_draw_task_t * t, lv_draw_vector_dsc_t * dsc)
+void lv_draw_sw_vector(lv_layer_t * layer, const lv_area_t * clip_area, const lv_draw_vector_dsc_t * dsc)
 {
     if(dsc->task_list == NULL)
         return;
 
-    lv_layer_t * layer = dsc->base.layer;
     lv_draw_buf_t * draw_buf = layer->draw_buf;
-    if(draw_buf == NULL)
+    if(draw_buf == NULL) {
         return;
+    }
 
     void * buf = draw_buf->data;
     int32_t width = lv_area_get_width(&layer->buf_area);
@@ -496,13 +553,24 @@ void lv_draw_sw_vector(lv_draw_task_t * t, lv_draw_vector_dsc_t * dsc)
     lv_color_format_t cf = draw_buf->header.cf;
 
     bool allow_buffer = false;
+    bool copy_back = false;
     lv_draw_buf_t * new_buf = NULL;
 
-    if(cf != LV_COLOR_FORMAT_ARGB8888 && \
+    /* ThorVG blends premultiplied pixels: it can draw into a premultiplied or an opaque buffer
+     * directly, anything else gets a premultiplied buffer of its own that is then blended.
+     * Blend modes other than source-over need to see the destination, so a straight ARGB8888
+     * one is copied into that buffer and copied back. */
+    if(cf != LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED && \
        cf != LV_COLOR_FORMAT_XRGB8888) {
         allow_buffer = true;
-        new_buf = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
-        lv_draw_buf_clear(new_buf, NULL);
+        new_buf = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_ARGB8888_PREMULTIPLIED, LV_STRIDE_AUTO);
+        if(new_buf == NULL) {
+            LV_LOG_WARN("Couldn't allocate a %" LV_PRId32 "x%" LV_PRId32 " buffer for vector graphics", width, height);
+            return;
+        }
+        copy_back = cf == LV_COLOR_FORMAT_ARGB8888 && _reads_destination(dsc->task_list);
+        if(copy_back) _premultiply_into(new_buf, draw_buf, width, height);
+        else lv_draw_buf_clear(new_buf, NULL);
         buf = new_buf->data;
         stride = new_buf->header.stride;
     }
@@ -510,20 +578,22 @@ void lv_draw_sw_vector(lv_draw_task_t * t, lv_draw_vector_dsc_t * dsc)
     tvg_swcanvas_set_target(canvas, buf, stride / 4, width, height, TVG_COLORSPACE_ARGB8888);
 
     _tvg_rect rc;
-    lv_area_to_tvg(&rc, &t->clip_area);
+    lv_area_to_tvg(&rc, clip_area);
     tvg_canvas_set_viewport(canvas, (int32_t)rc.x, (int32_t)(rc.y - layer->partial_y_offset), (int32_t)rc.w, (int32_t)rc.h);
 
-    _tvg_draw_state state = {canvas, layer->partial_y_offset, -layer->buf_area.x1, -layer->buf_area.y1, t->opa};
+    _tvg_draw_state state = {canvas, layer->partial_y_offset, -layer->buf_area.x1, -layer->buf_area.y1, dsc->opa};
 
-    lv_ll_t * task_list = dsc->task_list;
-    lv_vector_for_each_destroy_tasks(task_list, _task_draw_cb, &state);
-    dsc->task_list = NULL;
+    lv_vector_for_each_task(dsc->task_list, _task_draw_cb, &state);
 
     if(tvg_canvas_draw(canvas) == TVG_RESULT_SUCCESS) {
         tvg_canvas_sync(canvas);
     }
 
-    if(allow_buffer) {
+    if(copy_back) {
+        _unpremultiply_changed_into(draw_buf, new_buf, width, height);
+        lv_draw_buf_destroy(new_buf);
+    }
+    else if(allow_buffer) {
         lv_area_t src_area = {0, 0, width, height};
         _blend_draw_buf(draw_buf, &layer->buf_area, new_buf, &src_area);
         lv_draw_buf_destroy(new_buf);
@@ -536,4 +606,4 @@ void lv_draw_sw_vector(lv_draw_task_t * t, lv_draw_vector_dsc_t * dsc)
  *   STATIC FUNCTIONS
  **********************/
 
-#endif /*LV_USE_DRAW_SW*/
+#endif /*LV_USE_DRAW_SW && LV_USE_VECTOR_GRAPHIC && LV_USE_THORVG*/

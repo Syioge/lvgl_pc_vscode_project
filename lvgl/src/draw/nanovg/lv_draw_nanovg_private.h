@@ -14,19 +14,11 @@ extern "C" {
  *      INCLUDES
  *********************/
 
-#include "../../lv_conf_internal.h"
+#include "../../lvgl_public.h"
 
 #if LV_USE_DRAW_NANOVG
-#include "../lv_draw.h"
+
 #include "../lv_draw_private.h"
-#include "../../draw/lv_draw_vector.h"
-#include "../../draw/lv_draw_arc.h"
-#include "../../draw/lv_draw_rect.h"
-#include "../../draw/lv_draw_3d.h"
-#include "../../draw/lv_draw_image.h"
-#include "../../draw/lv_draw_label.h"
-#include "../../draw/lv_draw_line.h"
-#include "../../draw/lv_draw_triangle.h"
 #include "../../misc/lv_area_private.h"
 
 #if !LV_USE_NANOVG
@@ -62,6 +54,7 @@ extern "C" {
 
 struct _lv_pending_t;
 struct NVGLUframebuffer;
+struct NVGLUblurState;
 
 typedef struct _lv_draw_nanovg_unit_t {
     lv_draw_unit_t base_unit;
@@ -72,13 +65,17 @@ typedef struct _lv_draw_nanovg_unit_t {
 
     lv_cache_t * image_cache;
     struct _lv_pending_t * image_pending;
+    struct _lv_pending_t *
+        image_uncached_pending; /* GL handles of non-cached (modifiable) images, deleted at end of frame */
     lv_ll_t image_drop_ll;
     const void * image_drop_src;
 
     lv_cache_t * letter_cache;
     struct _lv_pending_t * letter_pending;
 
-    lv_cache_t * fbo_cache;
+    lv_ll_t fbo_pool;
+
+    struct NVGLUblurState * blur_state;
 } lv_draw_nanovg_unit_t;
 
 /**********************
@@ -88,54 +85,71 @@ typedef struct _lv_draw_nanovg_unit_t {
 #if LV_USE_3DTEXTURE
 /**
  * Draw 3D texture on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a 3D draw descriptor
  * @param coords the coordinates of the 3D texture
  */
-void lv_draw_nanovg_3d(lv_draw_task_t * t, const lv_draw_3d_dsc_t * dsc, const lv_area_t * coords);
+void lv_draw_nanovg_3d(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                       const lv_draw_3d_dsc_t * dsc, const lv_area_t * coords);
 #endif
 
 /**
  * Draw arc on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to an arc descriptor
  * @param coords the coordinates of the arc
  */
-void lv_draw_nanovg_arc(lv_draw_task_t * t, const lv_draw_arc_dsc_t * dsc, const lv_area_t * coords);
+void lv_draw_nanovg_arc(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                        const lv_draw_arc_dsc_t * dsc, const lv_area_t * coords);
 
 /**
  * Draw border on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a border descriptor
  * @param coords the coordinates of the border
  */
-void lv_draw_nanovg_border(lv_draw_task_t * t, const lv_draw_border_dsc_t * dsc, const lv_area_t * coords);
+void lv_draw_nanovg_border(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                           const lv_draw_border_dsc_t * dsc, const lv_area_t * coords);
 
 /**
  * Draw box on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a box descriptor
  * @param coords the coordinates of the box
  */
-void lv_draw_nanovg_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * dsc, const lv_area_t * coords);
+void lv_draw_nanovg_box_shadow(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                               const lv_draw_box_shadow_dsc_t * dsc, const lv_area_t * coords);
 
 /**
  * Fill a rectangle on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a fill descriptor
  * @param coords the coordinates of the rectangle
  */
-void lv_draw_nanovg_fill(lv_draw_task_t * t, const lv_draw_fill_dsc_t * dsc, const lv_area_t * coords);
+void lv_draw_nanovg_fill(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                         const lv_draw_fill_dsc_t * dsc, const lv_area_t * coords);
 
 /**
  * Draw image on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to an image descriptor
  * @param coords the coordinates of the image
  * @param image_handle the handle of the image to draw
  */
-void lv_draw_nanovg_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, const lv_area_t * coords,
-                          int image_handle);
+void lv_draw_nanovg_image(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                          const lv_draw_image_dsc_t * dsc, const lv_area_t * coords, int image_handle);
 
 /**
  * Initialize draw label on a NanoVG context
@@ -151,48 +165,66 @@ void lv_draw_nanovg_label_deinit(lv_draw_nanovg_unit_t * u);
 
 /**
  * Draw letter on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a letter descriptor
  * @param coords the coordinates of the letter
  */
-void lv_draw_nanovg_letter(lv_draw_task_t * t, const lv_draw_letter_dsc_t * dsc, const lv_area_t * coords);
+void lv_draw_nanovg_letter(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                           const lv_draw_letter_dsc_t * dsc, const lv_area_t * coords);
 
 /**
  * Draw label on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a label descriptor
  * @param coords the coordinates of the label
  */
-void lv_draw_nanovg_label(lv_draw_task_t * t, const lv_draw_label_dsc_t * dsc, const lv_area_t * coords);
+void lv_draw_nanovg_label(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                          const lv_draw_label_dsc_t * dsc, const lv_area_t * coords);
 
 /**
  * Draw layer on a NanoVG context
- * @param t pointer to a drawing task
- * @param draw_dsc pointer to an image descriptor
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
+ * @param dsc pointer to an image descriptor
  * @param coords the coordinates of the layer
  */
-void lv_draw_nanovg_layer(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_dsc, const lv_area_t * coords);
+void lv_draw_nanovg_layer(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                          const lv_draw_image_dsc_t * dsc, const lv_area_t * coords);
 
 /**
  * Draw line on a NanoVG context
- * @param t pointer to a drawing task
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a line descriptor
+ * @param user_data pointer to the NanoVG draw unit
  */
-void lv_draw_nanovg_line(lv_draw_task_t * t, const lv_draw_line_dsc_t * dsc);
+void lv_draw_nanovg_line(lv_layer_t * layer, const lv_area_t * clip_area,
+                         const lv_draw_line_dsc_t * dsc, void * user_data);
 
 /**
  * Draw triangle on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a triangle descriptor
  */
-void lv_draw_nanovg_triangle(lv_draw_task_t * t, const lv_draw_triangle_dsc_t * dsc);
+void lv_draw_nanovg_triangle(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                             const lv_draw_triangle_dsc_t * dsc);
 
 /**
  * Draw mask rectangles on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a mask descriptor
  */
-void lv_draw_nanovg_mask_rect(lv_draw_task_t * t, const lv_draw_mask_rect_dsc_t * dsc);
+void lv_draw_nanovg_mask_rect(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                              const lv_draw_mask_rect_dsc_t * dsc);
 
 /**
  * Get image handle from framebuffer
@@ -201,13 +233,39 @@ void lv_draw_nanovg_mask_rect(lv_draw_task_t * t, const lv_draw_mask_rect_dsc_t 
  */
 int lv_nanovg_fb_get_image_handle(struct NVGLUframebuffer * fb);
 
+/**
+ * Initialize the blur draw unit state on the given nanovg unit
+ * @param u pointer to the nanovg unit
+ */
+void lv_draw_nanovg_blur_init(lv_draw_nanovg_unit_t * u);
+
+/**
+ * Deinitialize the blur draw unit state on the given nanovg unit
+ * @param u pointer to the nanovg unit
+ */
+void lv_draw_nanovg_blur_deinit(lv_draw_nanovg_unit_t * u);
+
+/**
+ * Apply a separable gaussian blur to the current layer using a fragment shader
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
+ * @param dsc pointer to a blur descriptor
+ * @param coords the coordinates of the area to blur
+ */
+void lv_draw_nanovg_blur(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                         const lv_draw_blur_dsc_t * dsc, const lv_area_t * coords);
+
 #if LV_USE_VECTOR_GRAPHIC
 /**
  * Draw vector graphics on a NanoVG context
- * @param t pointer to a drawing task
+ * @param draw_unit the draw unit
+ * @param layer the target layer
+ * @param clip_area the clip area
  * @param dsc pointer to a vector descriptor
  */
-void lv_draw_nanovg_vector(lv_draw_task_t * t, const lv_draw_vector_dsc_t * dsc);
+void lv_draw_nanovg_vector(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                           const lv_draw_vector_dsc_t * dsc);
 
 /**
  * @brief Convert a gradient to a paint
@@ -251,10 +309,10 @@ void lv_nanovg_draw_grad_helper(
  *      MACROS
  **********************/
 
+#endif /*LV_USE_DRAW_NANOVG*/
+
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif
-
-#endif /*LV_USE_DRAW_NANOVG*/
 
 #endif /*LV_DRAW_NANOVG_PRIVATE_H*/

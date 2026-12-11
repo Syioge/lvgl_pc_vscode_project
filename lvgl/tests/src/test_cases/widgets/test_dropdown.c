@@ -7,12 +7,16 @@
 void setUp(void)
 {
     /* Function run before every test */
+    lv_translation_init();
 }
 
 void tearDown(void)
 {
     /* Function run after every test */
     lv_obj_clean(lv_screen_active());
+
+    /*Workaround the reset the translations across tests*/
+    lv_translation_deinit();
 }
 
 void test_dropdown_create_delete(void)
@@ -112,6 +116,72 @@ void test_dropdown_set_options(void)
     lv_mem_monitor_t m2;
     lv_mem_monitor(&m2);
     TEST_ASSERT_UINT_WITHIN(48, m1.free_size, m2.free_size);
+}
+
+void test_dropdown_set_options_while_open(void)
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "a\nb");
+    lv_dropdown_open(dd);
+
+    lv_obj_t * list = lv_dropdown_get_list(dd);
+    lv_obj_t * label = lv_obj_get_child(list, 0);
+
+    /*The list label shows the options as static text: it must follow them when they are replaced or freed*/
+    lv_dropdown_set_options(dd, "a much longer option\nthat needs a new buffer\nc");
+    TEST_ASSERT_EQUAL_PTR(lv_dropdown_get_options(dd), lv_label_get_text(label));
+    lv_refr_now(NULL);
+
+    lv_dropdown_add_option(dd, "d", LV_DROPDOWN_POS_LAST);
+    TEST_ASSERT_EQUAL_PTR(lv_dropdown_get_options(dd), lv_label_get_text(label));
+    lv_refr_now(NULL);
+
+    lv_dropdown_set_options_static(dd, "x\ny");
+    TEST_ASSERT_EQUAL_STRING("x\ny", lv_label_get_text(label));
+    lv_refr_now(NULL);
+
+    lv_dropdown_clear_options(dd);
+    TEST_ASSERT_EQUAL_STRING("", lv_label_get_text(label));
+    lv_refr_now(NULL);
+
+    lv_obj_delete(dd);
+}
+
+void test_dropdown_select_after_clearing_options(void)
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "One\nTwo\nThree");
+    lv_dropdown_set_selected(dd, 2);
+    lv_dropdown_clear_options(dd);
+
+    /*The request equals the old selection, but there are no options left.*/
+    lv_dropdown_set_selected(dd, 2);
+    TEST_ASSERT_EQUAL_UINT32(0, lv_dropdown_get_selected(dd));
+    lv_obj_delete(dd);
+}
+
+void test_dropdown_select_with_no_options(void)
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_clear_options(dd);
+
+    lv_dropdown_set_selected(dd, UINT32_MAX);
+    TEST_ASSERT_EQUAL_UINT32(0, lv_dropdown_get_selected(dd));
+    lv_dropdown_set_selected(dd, 1);
+    TEST_ASSERT_EQUAL_UINT32(0, lv_dropdown_get_selected(dd));
+    lv_dropdown_set_selected(dd, 0);
+    TEST_ASSERT_EQUAL_UINT32(0, lv_dropdown_get_selected(dd));
+
+    /*An explicitly configured empty option is still a valid option.*/
+    lv_dropdown_set_options(dd, "");
+    TEST_ASSERT_EQUAL_UINT32(1, lv_dropdown_get_option_count(dd));
+    lv_dropdown_set_selected(dd, UINT32_MAX);
+    TEST_ASSERT_EQUAL_UINT32(0, lv_dropdown_get_selected(dd));
+
+    lv_dropdown_set_options(dd, "a\nb\nc");
+    lv_dropdown_set_selected(dd, 2);
+    TEST_ASSERT_EQUAL_UINT32(2, lv_dropdown_get_selected(dd));
+    lv_obj_delete(dd);
 }
 
 void test_dropdown_select(void)
@@ -452,6 +522,42 @@ void test_dropdown_get_options_should_check_lengths(void)
     TEST_ASSERT_EQUAL_INT(-1, lv_dropdown_get_option_index(dd, "Option "));
 }
 
+void test_dropdown_empty_option_at_end(void)
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "Alpha\n");
+    TEST_ASSERT_EQUAL_UINT32(2, lv_dropdown_get_option_count(dd));
+    TEST_ASSERT_EQUAL_INT32(1, lv_dropdown_get_option_index(dd, ""));
+    lv_obj_delete(dd);
+}
+
+void test_dropdown_empty_option_only(void)
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "");
+    TEST_ASSERT_EQUAL_UINT32(1, lv_dropdown_get_option_count(dd));
+    TEST_ASSERT_EQUAL_INT32(0, lv_dropdown_get_option_index(dd, ""));
+    lv_obj_delete(dd);
+}
+
+void test_dropdown_empty_option_at_start(void)
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "\nAlpha");
+    TEST_ASSERT_EQUAL_INT32(0, lv_dropdown_get_option_index(dd, ""));
+    TEST_ASSERT_EQUAL_INT32(1, lv_dropdown_get_option_index(dd, "Alpha"));
+    lv_obj_delete(dd);
+}
+
+void test_dropdown_empty_option_after_clear(void)
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_clear_options(dd);
+    TEST_ASSERT_EQUAL_UINT32(0, lv_dropdown_get_option_count(dd));
+    TEST_ASSERT_EQUAL_INT32(-1, lv_dropdown_get_option_index(dd, ""));
+    lv_obj_delete(dd);
+}
+
 void test_dropdown_text_align(void)
 {
     lv_obj_set_flex_flow(lv_screen_active(), LV_FLEX_FLOW_COLUMN_WRAP);
@@ -540,5 +646,214 @@ void test_dropdown_properties(void)
 #endif
 }
 
+void test_dropdown_content_size()
+{
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "Short\nA bit longer option\nThe longest option in the list");
+    lv_obj_set_width(dd, LV_SIZE_CONTENT);
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_content_size_1.png");
 
+    lv_dropdown_open(dd);
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_content_size_1_open.png");
+
+    lv_dropdown_set_selected(dd, 1);
+    lv_obj_refresh_self_size(lv_screen_active());
+    lv_obj_invalidate(lv_screen_active());
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_content_size_2.png");
+
+    lv_dropdown_set_selected(dd, 2);
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_content_size_3.png");
+}
+/* The open list has to touch the button, no matter the base direction of the screen
+ * or whether it opens downwards or upwards.
+ * See https://github.com/lvgl/lvgl/issues/10254 */
+static void dropdown_list_position_test(lv_base_dir_t base_dir, int32_t x, int32_t y)
+{
+    lv_obj_t * screen = lv_screen_active();
+    lv_obj_set_style_base_dir(screen, base_dir, LV_PART_MAIN);
+
+    lv_obj_t * dd = lv_dropdown_create(screen);
+    lv_dropdown_set_options(dd, "Option 1\nA considerably longer option");
+    lv_obj_set_ignore_layout(dd, true);
+    lv_obj_set_width(dd, 100);
+    lv_obj_set_pos(dd, x, y);
+
+    lv_dropdown_open(dd);
+    lv_obj_update_layout(screen);
+
+    lv_area_t dd_coords;
+    lv_area_t list_coords;
+    lv_obj_get_coords(dd, &dd_coords);
+    lv_obj_get_coords(lv_dropdown_get_list(dd), &list_coords);
+
+    /*The list is wider than the button, so the two aligned edges are the only matching ones*/
+    TEST_ASSERT_GREATER_THAN_INT32(lv_area_get_width(&dd_coords), lv_area_get_width(&list_coords));
+
+    if(base_dir == LV_BASE_DIR_RTL) {
+        TEST_ASSERT_EQUAL_INT32(dd_coords.x2, list_coords.x2);
+    }
+    else {
+        TEST_ASSERT_EQUAL_INT32(dd_coords.x1, list_coords.x1);
+    }
+
+    /*The list has to touch the button, no matter if it's opened downwards or upwards*/
+    if(list_coords.y1 > dd_coords.y1) {
+        TEST_ASSERT_EQUAL_INT32(dd_coords.y2 + 1, list_coords.y1);
+    }
+    else {
+        TEST_ASSERT_EQUAL_INT32(dd_coords.y1 - 1, list_coords.y2);
+    }
+}
+
+void test_dropdown_list_position_ltr(void)
+{
+    dropdown_list_position_test(LV_BASE_DIR_LTR, 300, 10);
+    dropdown_list_position_test(LV_BASE_DIR_LTR, 300, 400);
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_list_position_ltr.png")
+}
+
+void test_dropdown_list_position_rtl(void)
+{
+    dropdown_list_position_test(LV_BASE_DIR_RTL, 300, 10);
+    dropdown_list_position_test(LV_BASE_DIR_RTL, 300, 400);
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_list_position_rtl.png")
+    lv_obj_set_style_base_dir(lv_screen_active(), LV_BASE_DIR_LTR, LV_PART_MAIN);
+}
+
+void test_dropdown_text_translation_tag(void)
+{
+    /* Arrays are defined `const` to place them in program space instead of RAM. */
+    static const char * const tags[] = {"tiger", NULL};
+    static const char * const languages[]    = {"en", "de", "es", NULL};
+    static const char * const translations[] = { "The Tiger", "Der Tiger", "El Tigre (make it longer)" };
+    lv_translation_add_static(languages, tags, translations);
+    lv_translation_set_language("en");
+
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_obj_set_width(dd, LV_SIZE_CONTENT);
+    lv_dropdown_set_text_translation_tag(dd, "tiger");
+
+    TEST_ASSERT_EQUAL_STRING("The Tiger", lv_dropdown_get_text(dd));
+
+    lv_translation_set_language("de");
+    TEST_ASSERT_EQUAL_STRING("Der Tiger", lv_dropdown_get_text(dd));
+
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_text_translation_1.png");
+
+    lv_translation_set_language("es");
+    TEST_ASSERT_EQUAL_STRING("El Tigre (make it longer)", lv_dropdown_get_text(dd));
+
+    /*Also check the layout is updated*/
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_text_translation_2.png");
+
+    /* Unknown language returns the tag*/
+    lv_translation_set_language("fr");
+    TEST_ASSERT_EQUAL_STRING("tiger", lv_dropdown_get_text(dd));
+}
+
+void test_dropdown_options_translation_tag(void)
+{
+    /* Arrays are defined `const` to place them in program space instead of RAM. */
+    static const char * const tags[] = {"animals", NULL};
+    static const char * const languages[]    = {"en", "de", NULL};
+    static const char * const translations[] = { "Dog\nLion", "Hund\nLowe" };
+    lv_translation_add_static(languages, tags, translations);
+    lv_translation_set_language("en");
+
+    char buf[256];
+
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options_translation_tag(dd, "animals");
+
+    TEST_ASSERT_EQUAL_STRING("Dog\nLion", lv_dropdown_get_options(dd));
+    lv_dropdown_get_selected_str(dd, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("Dog", buf);
+
+    lv_dropdown_set_selected(dd, 1);
+
+    lv_translation_set_language("de");
+    TEST_ASSERT_EQUAL_STRING("Hund\nLowe", lv_dropdown_get_options(dd));
+    lv_dropdown_get_selected_str(dd, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("Lowe", buf);
+
+    lv_dropdown_set_selected(dd, 0);
+    lv_dropdown_get_selected_str(dd, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("Hund", buf);
+
+    lv_dropdown_open(dd);
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/dropdown_options_translation.png");
+
+    /* Unknown language returns the tag*/
+    lv_translation_set_language("fr");
+    lv_dropdown_get_selected_str(dd, buf, sizeof(buf));
+    TEST_ASSERT_EQUAL_STRING("animals", buf);
+    TEST_ASSERT_EQUAL_STRING("animals", lv_dropdown_get_options(dd));
+}
+
+void test_dropdown_setting_text_disables_translation(void)
+{
+    /* Arrays are defined `const` to place them in program space instead of RAM. */
+    static const char * const tags[] = {"tiger", NULL};
+    static const char * const languages[]    = {"en", "de", "es", NULL};
+    static const char * const translations[] = { "The Tiger", "Der Tiger", "El Tigre" };
+    lv_translation_add_static(languages, tags, translations);
+    lv_translation_set_language("de");
+
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_text_translation_tag(dd, "tiger");
+
+    TEST_ASSERT_EQUAL_STRING("Der Tiger", lv_dropdown_get_text(dd));
+
+    /* Using set text should unbind the translation tag*/
+    lv_dropdown_set_text(dd, "Hello world");
+    lv_translation_set_language("en");
+    TEST_ASSERT_EQUAL_STRING("Hello world", lv_dropdown_get_text(dd));
+
+    lv_dropdown_set_text_translation_tag(dd, "tiger");
+    TEST_ASSERT_EQUAL_STRING("The Tiger", lv_dropdown_get_text(dd));
+
+    /* Using set text static should unbind the translation tag*/
+    lv_dropdown_set_text_static(dd, "Hello world");
+    lv_translation_set_language("de");
+    TEST_ASSERT_EQUAL_STRING("Hello world", lv_dropdown_get_text(dd));
+}
+
+void test_dropdown_setting_options_disables_translation(void)
+{
+    /* Arrays are defined `const` to place them in program space instead of RAM. */
+    static const char * const tags[] = {"animals", NULL};
+    static const char * const languages[]    = {"en", "de", NULL};
+    static const char * const translations[] = { "Dog\nLion", "Hund\nLowe" };
+    lv_translation_add_static(languages, tags, translations);
+    lv_translation_set_language("de");
+
+    lv_obj_t * dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options_translation_tag(dd, "animals");
+
+    TEST_ASSERT_EQUAL_STRING("Hund\nLowe", lv_dropdown_get_options(dd));
+
+    /* Using set options should unbind the translation tag*/
+    lv_dropdown_set_options(dd, "One\nTwo");
+    lv_translation_set_language("en");
+    TEST_ASSERT_EQUAL_STRING("One\nTwo", lv_dropdown_get_options(dd));
+
+    lv_dropdown_set_options_translation_tag(dd, "animals");
+    TEST_ASSERT_EQUAL_STRING("Dog\nLion", lv_dropdown_get_options(dd));
+
+    /* Using set options static should unbind the translation tag*/
+    lv_dropdown_set_options_static(dd, "One\nTwo");
+    lv_translation_set_language("de");
+    TEST_ASSERT_EQUAL_STRING("One\nTwo", lv_dropdown_get_options(dd));
+
+    /* Adding/clearing options should unbind the translation tag*/
+    lv_dropdown_set_options_translation_tag(dd, "animals");
+    lv_dropdown_add_option(dd, "Bear", LV_DROPDOWN_POS_LAST);
+    lv_translation_set_language("en");
+    TEST_ASSERT_EQUAL_STRING("Hund\nLowe\nBear", lv_dropdown_get_options(dd));
+
+    lv_dropdown_set_options_translation_tag(dd, "animals");
+    lv_dropdown_clear_options(dd);
+    lv_translation_set_language("de");
+    TEST_ASSERT_EQUAL_STRING("", lv_dropdown_get_options(dd));
+}
 #endif

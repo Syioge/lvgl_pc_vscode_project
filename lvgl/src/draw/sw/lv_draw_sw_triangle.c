@@ -12,12 +12,7 @@
 #include "lv_draw_sw.h"
 #if LV_USE_DRAW_SW
 
-#include "../../misc/lv_math.h"
-#include "../../stdlib/lv_mem.h"
 #include "../../misc/lv_area_private.h"
-#include "../../misc/lv_color.h"
-#include "../../stdlib/lv_string.h"
-#include "../lv_draw_triangle_private.h"
 #include "lv_draw_sw_grad.h"
 
 /*********************
@@ -44,7 +39,7 @@
  *   GLOBAL FUNCTIONS
  **********************/
 
-void lv_draw_sw_triangle(lv_draw_task_t * t, const lv_draw_triangle_dsc_t * dsc)
+void lv_draw_sw_triangle(lv_layer_t * layer, const lv_area_t * clip_area, const lv_draw_triangle_dsc_t * dsc)
 {
 #if LV_DRAW_SW_COMPLEX
     lv_area_t tri_area;
@@ -55,7 +50,7 @@ void lv_draw_sw_triangle(lv_draw_task_t * t, const lv_draw_triangle_dsc_t * dsc)
 
     bool is_common;
     lv_area_t draw_area;
-    is_common = lv_area_intersect(&draw_area, &tri_area, &t->clip_area);
+    is_common = lv_area_intersect(&draw_area, &tri_area, clip_area);
     if(!is_common) return;
 
     lv_point_t p[3];
@@ -135,6 +130,7 @@ void lv_draw_sw_triangle(lv_draw_task_t * t, const lv_draw_triangle_dsc_t * dsc)
     blend_dsc.mask_area = &blend_area;
     blend_dsc.mask_stride = 0;
     blend_dsc.blend_mode = LV_BLEND_MODE_NORMAL;
+    blend_dsc.src_stride = 0;
     blend_dsc.src_buf = NULL;
 
     lv_grad_dir_t grad_dir = dsc->grad.dir;
@@ -179,7 +175,7 @@ void lv_draw_sw_triangle(lv_draw_task_t * t, const lv_draw_triangle_dsc_t * dsc)
                 }
             }
         }
-        lv_draw_sw_blend(t, &blend_dsc);
+        lv_draw_sw_blend(layer, clip_area, &blend_dsc);
     }
 
     lv_free(mask_buf);
@@ -192,7 +188,8 @@ void lv_draw_sw_triangle(lv_draw_task_t * t, const lv_draw_triangle_dsc_t * dsc)
     }
 
 #else
-    LV_UNUSED(t);
+    LV_UNUSED(layer);
+    LV_UNUSED(clip_area);
     LV_UNUSED(dsc);
     LV_LOG_WARN("Can't draw triangles with LV_DRAW_SW_COMPLEX == 0");
 #endif /*LV_DRAW_SW_COMPLEX*/

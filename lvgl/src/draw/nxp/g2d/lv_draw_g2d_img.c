@@ -15,13 +15,12 @@
 
 #include "lv_draw_g2d.h"
 
-#if LV_USE_G2D
 #if LV_USE_DRAW_G2D
 #include <math.h>
-#include "g2d.h"
+#include <g2d.h>
 #include "../../../misc/lv_area_private.h"
 #include "../../lv_draw_image_private.h"
-#include "../../lv_image_decoder_private.h"
+#include "../../../image/lv_image_decoder_private.h"
 #include "lv_g2d_utils.h"
 #include "lv_g2d_buf_map.h"
 
@@ -37,9 +36,9 @@
  *  STATIC PROTOTYPES
  **********************/
 
-static void _g2d_draw_core_cb(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_dsc,
+static void _g2d_draw_core_cb(lv_layer_t * layer, const lv_draw_image_dsc_t * draw_dsc,
                               const lv_image_decoder_dsc_t * decoder_dsc, lv_draw_image_sup_t * sup, const lv_area_t * img_coords,
-                              const lv_area_t * clipped_img_area);
+                              const lv_area_t * clipped_img_area, void * user_data);
 
 static struct g2d_buf * _g2d_handle_src_buf(const lv_draw_buf_t * data);
 
@@ -70,42 +69,42 @@ static void _g2d_blit_two_steps(void * handle, struct g2d_surface * dst_surf, st
  *   GLOBAL FUNCTIONS
  **********************/
 
-void lv_draw_g2d_img(lv_draw_task_t * t)
+void lv_draw_g2d_img(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                     const lv_draw_image_dsc_t * dsc, const lv_area_t * coords)
 {
-    lv_draw_image_dsc_t * dsc = t->draw_dsc;
+    LV_UNUSED(draw_unit);
 
     if(dsc->opa <= (lv_opa_t)LV_OPA_MIN)
         return;
 
-    lv_area_t * coords = &t->area;
-
     bool is_tiled = (dsc->tile != 0);
 
     if(is_tiled)
-        lv_draw_image_tiled_helper(t, dsc, coords, _g2d_draw_core_cb, NULL);
+        lv_draw_image_tiled_helper(layer, clip_area, dsc, coords, _g2d_draw_core_cb, NULL, NULL);
     else
-        lv_draw_image_normal_helper(t, dsc, coords, _g2d_draw_core_cb, NULL);
+        lv_draw_image_normal_helper(layer, clip_area, dsc, coords, _g2d_draw_core_cb, NULL, NULL);
 }
 
 /**********************
  *   STATIC FUNCTIONS
  **********************/
 
-static void _g2d_draw_core_cb(lv_draw_task_t * t, const lv_draw_image_dsc_t * draw_dsc,
+static void _g2d_draw_core_cb(lv_layer_t * layer, const lv_draw_image_dsc_t * draw_dsc,
                               const lv_image_decoder_dsc_t * decoder_dsc, lv_draw_image_sup_t * sup, const lv_area_t * img_coords,
-                              const lv_area_t * clipped_img_area)
+                              const lv_area_t * clipped_img_area, void * user_data)
 {
+    LV_UNUSED(user_data);
     LV_UNUSED(sup);
-    lv_draw_buf_t * draw_buf = t->target_layer->draw_buf;
+    lv_draw_buf_t * draw_buf = layer->draw_buf;
 
     const lv_draw_buf_t * decoded = decoder_dsc->decoded;
 
     lv_area_t rel_clip_area;
-    lv_area_copy(&rel_clip_area, clipped_img_area);
+    rel_clip_area = *clipped_img_area;
     lv_area_move(&rel_clip_area, -img_coords->x1, -img_coords->y1);
 
     lv_area_t rel_img_coords;
-    lv_area_copy(&rel_img_coords, img_coords);
+    rel_img_coords = *img_coords;
     lv_area_move(&rel_img_coords, -img_coords->x1, -img_coords->y1);
 
     lv_area_t src_area;
@@ -309,4 +308,3 @@ static void _g2d_blit_two_steps(void * handle, struct g2d_surface * dst_surf, st
     g2d_disable(handle, G2D_BLEND);
 }
 #endif /*LV_USE_DRAW_G2D*/
-#endif /*LV_USE_G2D*/

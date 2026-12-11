@@ -16,11 +16,6 @@
 
 #include "blend/lv_draw_sw_blend_private.h"
 #include "../../core/lv_global.h"
-#include "../../misc/lv_math.h"
-#include "../../core/lv_refr.h"
-#include "../../misc/lv_assert.h"
-#include "../../stdlib/lv_string.h"
-#include "../lv_draw_mask.h"
 
 /*********************
  *      DEFINES
@@ -39,7 +34,7 @@
 /**********************
  *  STATIC PROTOTYPES
  **********************/
-static void /* LV_ATTRIBUTE_FAST_MEM */ shadow_draw_corner_buf(const lv_area_t * coords, uint16_t * sh_buf, int32_t s,
+static void /* LV_ATTRIBUTE_FAST_MEM */ shadow_draw_corner_buf(const lv_area_t * coords, uint16_t * sh_buf, int32_t sw,
                                                                int32_t r);
 static void /* LV_ATTRIBUTE_FAST_MEM */ shadow_blur_corner(int32_t size, int32_t sw, uint16_t * sh_ups_buf);
 
@@ -55,7 +50,8 @@ static void /* LV_ATTRIBUTE_FAST_MEM */ shadow_blur_corner(int32_t size, int32_t
  *   GLOBAL FUNCTIONS
  **********************/
 
-void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * dsc, const lv_area_t * coords)
+void lv_draw_sw_box_shadow(lv_layer_t * layer, const lv_area_t * clip_area, const lv_draw_box_shadow_dsc_t * dsc,
+                           const lv_area_t * coords)
 {
     /*Calculate the rectangle which is blurred to get the shadow in `shadow_area`*/
     lv_area_t core_area;
@@ -77,11 +73,11 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     /*Get clipped draw area which is the real draw area.
      *It is always the same or inside `shadow_area`*/
     lv_area_t draw_area;
-    if(!lv_area_intersect(&draw_area, &shadow_area, &t->clip_area)) return;
+    if(!lv_area_intersect(&draw_area, &shadow_area, clip_area)) return;
 
     /*Consider 1 px smaller bg to be sure the edge will be covered by the shadow*/
     lv_area_t bg_area;
-    lv_area_copy(&bg_area, coords);
+    bg_area = *coords;
     lv_area_increase(&bg_area, -1, -1);
 
     /*Get the clamped radius*/
@@ -105,12 +101,20 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
         /*Use the cache if available*/
         sh_buf = lv_malloc(corner_size * corner_size);
         LV_ASSERT_MALLOC(sh_buf);
+        if(!sh_buf) {
+            LV_LOG_WARN("Failed to allocate memory for shadow buffer");
+            return;
+        }
         lv_memcpy(sh_buf, cache->cache, corner_size * corner_size);
     }
     else {
         /*A larger buffer is required for calculation*/
         sh_buf = lv_malloc(corner_size * corner_size * sizeof(uint16_t));
         LV_ASSERT_MALLOC(sh_buf);
+        if(!sh_buf) {
+            LV_LOG_WARN("Failed to allocate memory for shadow buffer");
+            return;
+        }
         shadow_draw_corner_buf(&core_area, (uint16_t *)sh_buf, dsc->width, r_sh);
 
         /*Cache the corner if it fits into the cache size*/
@@ -123,6 +127,10 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
 #else
     sh_buf = lv_malloc(corner_size * corner_size * sizeof(uint16_t));
     LV_ASSERT_MALLOC(sh_buf);
+    if(!sh_buf) {
+        LV_LOG_WARN("Failed to allocate memory for shadow buffer");
+        return;
+    }
     shadow_draw_corner_buf(&core_area, (uint16_t *)sh_buf, dsc->width, r_sh);
 #endif /*LV_DRAW_SW_SHADOW_CACHE_SIZE*/
 
@@ -130,7 +138,6 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     bool simple = dsc->bg_cover;
 
     /*Create a radius mask to clip remove shadow on the bg area*/
-
     lv_draw_sw_mask_radius_param_t mask_rout_param;
     void * masks[2] = {0};
     if(!simple) {
@@ -139,6 +146,14 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     }
 
     lv_opa_t * mask_buf = lv_malloc(lv_area_get_width(&shadow_area));
+    if(!mask_buf) {
+        LV_LOG_WARN("Failed to allocate memory for shadow mask buffer");
+        lv_free(sh_buf);
+        if(!simple) {
+            lv_draw_sw_mask_free_param(&mask_rout_param);
+        }
+        return;
+    }
     lv_area_t blend_area;
     lv_area_t clip_area_sub;
     lv_opa_t * sh_buf_tmp;
@@ -167,7 +182,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.x1 = LV_MAX(blend_area.x1, w_half);
     blend_area.y2 = LV_MIN(blend_area.y2, h_half);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -194,7 +209,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                 else {
                     blend_dsc.mask_buf = sh_buf_tmp;
                 }
-                lv_draw_sw_blend(t, &blend_dsc);
+                lv_draw_sw_blend(layer, clip_area, &blend_dsc);
                 sh_buf_tmp += corner_size;
             }
         }
@@ -210,7 +225,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.x1 = LV_MAX(blend_area.x1, w_half);
     blend_area.y1 = LV_MAX(blend_area.y1, h_half + 1);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -237,7 +252,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                 else {
                     blend_dsc.mask_buf = sh_buf_tmp;
                 }
-                lv_draw_sw_blend(t, &blend_dsc);
+                lv_draw_sw_blend(layer, clip_area, &blend_dsc);
                 sh_buf_tmp += corner_size;
             }
         }
@@ -250,7 +265,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.y2 = shadow_area.y1 + corner_size - 1;
     blend_area.y2 = LV_MIN(blend_area.y2, h_half);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -278,11 +293,11 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                     lv_memset(mask_buf, sh_buf_tmp[0], w);
                     blend_dsc.mask_res = lv_draw_sw_mask_apply(masks, mask_buf, clip_area_sub.x1, y, w);
                     if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER) blend_dsc.mask_res = LV_DRAW_SW_MASK_RES_CHANGED;
-                    lv_draw_sw_blend(t, &blend_dsc);
+                    lv_draw_sw_blend(layer, clip_area, &blend_dsc);
                 }
                 else {
                     blend_dsc.opa = opa == LV_OPA_COVER ? sh_buf_tmp[0] : LV_OPA_MIX2(sh_buf_tmp[0], dsc->opa);
-                    lv_draw_sw_blend(t, &blend_dsc);
+                    lv_draw_sw_blend(layer, clip_area, &blend_dsc);
                 }
                 sh_buf_tmp += corner_size;
             }
@@ -297,7 +312,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.y2 = shadow_area.y2;
     blend_area.y1 = LV_MAX(blend_area.y1, h_half + 1);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -328,11 +343,11 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                     lv_memset(mask_buf, sh_buf_tmp[0], w);
                     blend_dsc.mask_res = lv_draw_sw_mask_apply(masks, mask_buf, clip_area_sub.x1, y, w);
                     if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER) blend_dsc.mask_res = LV_DRAW_SW_MASK_RES_CHANGED;
-                    lv_draw_sw_blend(t, &blend_dsc);
+                    lv_draw_sw_blend(layer, clip_area, &blend_dsc);
                 }
                 else {
                     blend_dsc.opa = opa == LV_OPA_COVER ? sh_buf_tmp[0] : (sh_buf_tmp[0] * dsc->opa) >> 8;
-                    lv_draw_sw_blend(t, &blend_dsc);
+                    lv_draw_sw_blend(layer, clip_area, &blend_dsc);
 
                 }
                 sh_buf_tmp += corner_size;
@@ -352,7 +367,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.y2 = LV_MAX(blend_area.y2, h_half);
     blend_area.x1 = LV_MAX(blend_area.x1, w_half);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -377,7 +392,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                     blend_dsc.mask_res = lv_draw_sw_mask_apply(masks, mask_buf, clip_area_sub.x1, y, w);
                     if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER) blend_dsc.mask_res = LV_DRAW_SW_MASK_RES_CHANGED;
                 }
-                lv_draw_sw_blend(t, &blend_dsc);
+                lv_draw_sw_blend(layer, clip_area, &blend_dsc);
             }
         }
     }
@@ -409,7 +424,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.y2 = LV_MAX(blend_area.y2, h_half);
     blend_area.x2 = LV_MIN(blend_area.x2, w_half - 1);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -434,7 +449,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                     if(blend_dsc.mask_res == LV_DRAW_SW_MASK_RES_FULL_COVER) blend_dsc.mask_res = LV_DRAW_SW_MASK_RES_CHANGED;
                 }
 
-                lv_draw_sw_blend(t, &blend_dsc);
+                lv_draw_sw_blend(layer, clip_area, &blend_dsc);
             }
         }
     }
@@ -448,7 +463,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.x2 = LV_MIN(blend_area.x2, w_half - 1);
     blend_area.y2 = LV_MIN(blend_area.y2, h_half);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -477,7 +492,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                     blend_dsc.mask_buf = sh_buf_tmp;
                 }
 
-                lv_draw_sw_blend(t, &blend_dsc);
+                lv_draw_sw_blend(layer, clip_area, &blend_dsc);
                 sh_buf_tmp += corner_size;
             }
         }
@@ -493,7 +508,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.y1 = LV_MAX(blend_area.y1, h_half + 1);
     blend_area.x2 = LV_MIN(blend_area.x2, w_half - 1);
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         sh_buf_tmp = sh_buf;
@@ -520,7 +535,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
                 else {
                     blend_dsc.mask_buf = sh_buf_tmp;
                 }
-                lv_draw_sw_blend(t, &blend_dsc);
+                lv_draw_sw_blend(layer, clip_area, &blend_dsc);
                 sh_buf_tmp += corner_size;
             }
         }
@@ -535,7 +550,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
     blend_area.y2 = LV_MAX(blend_area.y2, h_half);
     blend_dsc.mask_buf = mask_buf;
 
-    if(lv_area_intersect(&clip_area_sub, &blend_area, &t->clip_area) &&
+    if(lv_area_intersect(&clip_area_sub, &blend_area, clip_area) &&
        !lv_area_is_in(&clip_area_sub, &bg_area, r_bg)) {
         int32_t w = lv_area_get_width(&clip_area_sub);
         if(w > 0) {
@@ -547,7 +562,7 @@ void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * 
 
                 lv_memset(mask_buf, 0xff, w);
                 blend_dsc.mask_res = lv_draw_sw_mask_apply(masks, mask_buf, clip_area_sub.x1, y, w);
-                lv_draw_sw_blend(t, &blend_dsc);
+                lv_draw_sw_blend(layer, clip_area, &blend_dsc);
             }
         }
     }
@@ -577,7 +592,7 @@ static void LV_ATTRIBUTE_FAST_MEM shadow_draw_corner_buf(const lv_area_t * coord
     int32_t size = sw_ori  + r;
 
     lv_area_t sh_area;
-    lv_area_copy(&sh_area, coords);
+    sh_area = *coords;
     sh_area.x2 = sw / 2 + r - 1  - ((sw & 1) ? 0 : 1);
     sh_area.y1 = sw / 2 + 1;
 
@@ -732,9 +747,11 @@ static void LV_ATTRIBUTE_FAST_MEM shadow_blur_corner(int32_t size, int32_t sw, u
 
 #else /*LV_DRAW_SW_COMPLEX*/
 
-void lv_draw_sw_box_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * dsc, const lv_area_t * coords)
+void lv_draw_sw_box_shadow(lv_layer_t * layer, const lv_area_t * clip_area, const lv_draw_box_shadow_dsc_t * dsc,
+                           const lv_area_t * coords)
 {
-    LV_UNUSED(t);
+    LV_UNUSED(layer);
+    LV_UNUSED(clip_area);
     LV_UNUSED(dsc);
     LV_UNUSED(coords);
 

@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 
-#include "../../lv_conf_internal.h"
+#include "../../lvgl_public.h"
 
 #if LV_USE_NANOVG
 
@@ -52,6 +52,10 @@ struct NVGpaint {
     NVGcolor innerColor;
     NVGcolor outerColor;
     int image;
+    /* LVGL extension: per-pixel image recolor performed in the fragment shader.
+     * recolor.rgb is the target color, recolor.a is the recolor opacity
+     * (0 = disabled, 1 = full replace). Only applied to image paints. */
+    NVGcolor recolor;
 };
 typedef struct NVGpaint NVGpaint;
 
@@ -145,6 +149,7 @@ enum NVGimageFlags {
     NVG_IMAGE_FLIPY             = 1 << 3,   // Flips (inverses) image in Y direction when rendered.
     NVG_IMAGE_PREMULTIPLIED     = 1 << 4,   // Image data has premultiplied alpha.
     NVG_IMAGE_NEAREST           = 1 << 5,   // Image interpolation is Nearest instead Linear
+    NVG_IMAGE_CLAMP_TO_BORDER   = 1 << 6,   // Transparent outside the image instead of its edge pixels repeated. Not with REPEATX/Y.
 };
 
 // Begin drawing a new frame

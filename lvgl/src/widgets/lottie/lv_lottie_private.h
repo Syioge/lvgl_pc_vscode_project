@@ -14,10 +14,11 @@ extern "C" {
  *      INCLUDES
  *********************/
 
-#include "../../lv_conf_internal.h"
+#include "../../core/lv_obj_private.h"
+#include "../../lvgl_public.h"
+
 #if LV_USE_LOTTIE
 
-#include "lv_lottie.h"
 #include "../canvas/lv_canvas_private.h"
 
 /*********************
@@ -28,10 +29,10 @@ extern "C" {
  *      TYPEDEFS
  **********************/
 
-#if LV_USE_THORVG_EXTERNAL
-#include <thorvg_capi.h>
-#else
+#if LV_USE_THORVG_INTERNAL
 #include "../../libs/thorvg/thorvg_capi.h"
+#else
+#include <thorvg_capi.h>
 #endif
 
 typedef struct {
@@ -39,7 +40,6 @@ typedef struct {
     Tvg_Paint * tvg_paint;
     Tvg_Canvas * tvg_canvas;
     Tvg_Animation * tvg_anim;
-    lv_anim_t * anim;
     int32_t last_rendered_time;
 } lv_lottie_t;
 

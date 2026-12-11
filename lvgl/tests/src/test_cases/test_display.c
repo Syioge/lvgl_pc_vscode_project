@@ -15,7 +15,9 @@ void setUp(void)
 
 void tearDown(void)
 {
-    lv_display_set_matrix_rotation(NULL, false);
+#if LV_DRAW_TRANSFORM_USE_MATRIX
+    lv_display_set_matrix_rotation(lv_display_get_default(), false);
+#endif
     lv_obj_clean(lv_screen_active());
     lv_obj_clean(lv_layer_top());
     lv_obj_clean(lv_layer_sys());
@@ -152,17 +154,17 @@ static void test_matrix_transform_area(lv_display_t * display)
     const int32_t ver_res = lv_display_get_original_vertical_resolution(display);
 
     switch(lv_display_get_rotation(display)) {
-        case LV_DISPLAY_ROTATION_0:
+        case LV_ROTATION_0:
             break;
-        case LV_DISPLAY_ROTATION_90:
+        case LV_ROTATION_90:
             lv_matrix_rotate(&matrix, 270);
             lv_matrix_translate(&matrix, -ver_res, 0);
             break;
-        case LV_DISPLAY_ROTATION_180:
+        case LV_ROTATION_180:
             lv_matrix_rotate(&matrix, 180);
             lv_matrix_translate(&matrix, -hor_res, -ver_res);
             break;
-        case LV_DISPLAY_ROTATION_270:
+        case LV_ROTATION_270:
             lv_matrix_rotate(&matrix, 90);
             lv_matrix_translate(&matrix, 0, -hor_res);
             break;
@@ -189,28 +191,28 @@ void test_display_matrix_rotation(void)
     lv_display_set_matrix_rotation(disp, true);
     TEST_ASSERT_TRUE(lv_display_get_matrix_rotation(disp));
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_0);
+    lv_display_set_rotation(disp, LV_ROTATION_0);
     test_matrix_transform_area(disp);
     lv_label_set_text(label, "Rotation: 0 degrees");
     TEST_DISPLAY_ASSERT_EQUAL_SCREENSHOT("display_matrix_rotation_0.png");
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
+    lv_display_set_rotation(disp, LV_ROTATION_90);
     test_matrix_transform_area(disp);
     lv_label_set_text(label, "Rotation: 90 degrees");
     TEST_DISPLAY_ASSERT_EQUAL_SCREENSHOT("display_matrix_rotation_90.png");
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_180);
+    lv_display_set_rotation(disp, LV_ROTATION_180);
     test_matrix_transform_area(disp);
     lv_label_set_text(label, "Rotation: 180 degrees");
     TEST_DISPLAY_ASSERT_EQUAL_SCREENSHOT("display_matrix_rotation_180.png");
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
+    lv_display_set_rotation(disp, LV_ROTATION_270);
     test_matrix_transform_area(disp);
     lv_label_set_text(label, "Rotation: 270 degrees");
     TEST_DISPLAY_ASSERT_EQUAL_SCREENSHOT("display_matrix_rotation_270.png");
 
     lv_display_set_matrix_rotation(disp, false);
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_0);
+    lv_display_set_rotation(disp, LV_ROTATION_0);
     test_matrix_transform_area(disp);
     lv_label_set_text(label, "Rotation: 0 degrees");
     TEST_DISPLAY_ASSERT_EQUAL_SCREENSHOT("display_matrix_rotation_0.png");
@@ -235,9 +237,11 @@ void test_display_triple_buffer(void)
 {
     lv_display_t * disp = lv_display_create(480, 320);
     lv_display_set_flush_cb(disp, dummy_flush_cb);
-    lv_draw_buf_t * buf1 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_NATIVE, 0);
-    lv_draw_buf_t * buf2 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_NATIVE, 0);
-    lv_draw_buf_t * buf3 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_NATIVE, 0);
+    TEST_ASSERT_EQUAL_PTR(lv_display_get_flush_cb(disp), dummy_flush_cb);
+
+    lv_draw_buf_t * buf1 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_DEFAULT, 0);
+    lv_draw_buf_t * buf2 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_DEFAULT, 0);
+    lv_draw_buf_t * buf3 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_DEFAULT, 0);
     lv_display_set_render_mode(disp, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_draw_buffers(disp, buf1, buf2);
     lv_display_set_3rd_draw_buffer(disp, buf3);
@@ -258,6 +262,57 @@ void test_display_triple_buffer(void)
     lv_draw_buf_destroy(buf1);
     lv_draw_buf_destroy(buf2);
     lv_draw_buf_destroy(buf3);
+}
+
+static uint32_t flush_wait_cnt;
+
+static void async_flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * color_p)
+{
+    LV_UNUSED(disp);
+    LV_UNUSED(area);
+    LV_UNUSED(color_p);
+}
+
+static void async_flush_wait_cb(lv_display_t * disp)
+{
+    LV_UNUSED(disp);
+    flush_wait_cnt++;
+}
+
+void test_display_wait_flush(void)
+{
+    lv_display_t * disp = lv_display_create(80, 60);
+    lv_draw_buf_t * buf = lv_draw_buf_create(80, 60, LV_COLOR_FORMAT_DEFAULT, 0);
+    lv_display_set_draw_buffers(disp, buf, NULL);
+    lv_display_set_render_mode(disp, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(disp, async_flush_cb);
+    lv_display_set_flush_wait_cb(disp, async_flush_wait_cb);
+
+    flush_wait_cnt = 0;
+    lv_obj_invalidate(lv_display_get_screen_active(disp));
+    lv_display_refr_timer(lv_display_get_refr_timer(disp));
+
+    /*The flush is still pending after the refresh*/
+    TEST_ASSERT_EQUAL(0, flush_wait_cnt);
+
+    lv_display_wait_flush(disp);
+    TEST_ASSERT_EQUAL(1, flush_wait_cnt);
+
+    /*Nothing is pending anymore*/
+    lv_display_wait_flush(disp);
+    TEST_ASSERT_EQUAL(1, flush_wait_cnt);
+
+    /*LVGL doesn't wait again for a flush that was already waited for*/
+    lv_obj_invalidate(lv_display_get_screen_active(disp));
+    lv_display_refr_timer(lv_display_get_refr_timer(disp));
+    TEST_ASSERT_EQUAL(1, flush_wait_cnt);
+
+    /*The new flush is pending again*/
+    lv_display_wait_flush(disp);
+    TEST_ASSERT_EQUAL(2, flush_wait_cnt);
+
+    lv_display_delete(disp);
+    lv_draw_buf_destroy(buf);
 }
 
 static void refr_event_handler(lv_event_t * e)
@@ -282,7 +337,7 @@ void test_display_deleted_during_event(void)
 {
     lv_display_t * disp = lv_display_create(480, 320);
     lv_display_set_flush_cb(disp, never_called);
-    lv_draw_buf_t * buf1 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_NATIVE, 0);
+    lv_draw_buf_t * buf1 = lv_draw_buf_create(480, 320, LV_COLOR_FORMAT_DEFAULT, 0);
     lv_display_set_draw_buffers(disp, buf1, NULL);
     lv_display_set_render_mode(disp, LV_DISPLAY_RENDER_MODE_DIRECT);
     int called = 0;
@@ -299,19 +354,19 @@ static void test_display_resolution_full_rotation(
     int32_t ori_physical_hor_res, int32_t ori_physical_ver_res,
     int32_t ori_offset_x, int32_t ori_offset_y)
 {
-    const lv_display_rotation_t rotations[] = {
-        LV_DISPLAY_ROTATION_0,
-        LV_DISPLAY_ROTATION_90,
-        LV_DISPLAY_ROTATION_180,
-        LV_DISPLAY_ROTATION_270,
-        LV_DISPLAY_ROTATION_0,
+    const lv_rotation_t rotations[] = {
+        LV_ROTATION_0,
+        LV_ROTATION_90,
+        LV_ROTATION_180,
+        LV_ROTATION_270,
+        LV_ROTATION_0,
     };
 
     for(size_t i = 0; i < sizeof(rotations) / sizeof(rotations[0]); i++) {
         lv_display_set_rotation(disp, rotations[i]);
 
         if(!disp && !lv_display_get_default()) {
-            TEST_ASSERT_EQUAL(LV_DISPLAY_ROTATION_0, lv_display_get_rotation(disp));
+            TEST_ASSERT_EQUAL(LV_ROTATION_0, lv_display_get_rotation(disp));
         }
         else {
             TEST_ASSERT_EQUAL(rotations[i], lv_display_get_rotation(disp));
@@ -323,15 +378,15 @@ static void test_display_resolution_full_rotation(
 
         /* verify resolution */
         switch(lv_display_get_rotation(disp)) {
-            case LV_DISPLAY_ROTATION_0:
-            case LV_DISPLAY_ROTATION_180:
+            case LV_ROTATION_0:
+            case LV_ROTATION_180:
                 TEST_ASSERT_EQUAL_INT32(ori_physical_hor_res, lv_display_get_physical_horizontal_resolution(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_physical_ver_res, lv_display_get_physical_vertical_resolution(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_hor_res, lv_display_get_horizontal_resolution(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_ver_res, lv_display_get_vertical_resolution(disp));
                 break;
-            case LV_DISPLAY_ROTATION_90:
-            case LV_DISPLAY_ROTATION_270:
+            case LV_ROTATION_90:
+            case LV_ROTATION_270:
                 TEST_ASSERT_EQUAL_INT32(ori_physical_ver_res, lv_display_get_physical_horizontal_resolution(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_physical_hor_res, lv_display_get_physical_vertical_resolution(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_ver_res, lv_display_get_horizontal_resolution(disp));
@@ -344,19 +399,19 @@ static void test_display_resolution_full_rotation(
 
         /* verify offset */
         switch(lv_display_get_rotation(disp)) {
-            case LV_DISPLAY_ROTATION_0:
+            case LV_ROTATION_0:
                 TEST_ASSERT_EQUAL_INT32(ori_offset_x, lv_display_get_offset_x(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_offset_y, lv_display_get_offset_y(disp));
                 break;
-            case LV_DISPLAY_ROTATION_180:
+            case LV_ROTATION_180:
                 TEST_ASSERT_EQUAL_INT32(ori_physical_hor_res - ori_offset_x, lv_display_get_offset_x(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_physical_ver_res - ori_offset_y, lv_display_get_offset_y(disp));
                 break;
-            case LV_DISPLAY_ROTATION_90:
+            case LV_ROTATION_90:
                 TEST_ASSERT_EQUAL_INT32(ori_offset_y, lv_display_get_offset_x(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_offset_x, lv_display_get_offset_y(disp));
                 break;
-            case LV_DISPLAY_ROTATION_270:
+            case LV_ROTATION_270:
                 TEST_ASSERT_EQUAL_INT32(ori_physical_ver_res - ori_offset_y, lv_display_get_offset_x(disp));
                 TEST_ASSERT_EQUAL_INT32(ori_physical_hor_res - ori_offset_x, lv_display_get_offset_y(disp));
                 break;
@@ -388,18 +443,11 @@ void test_display_resolution(void)
     test_display_resolution_full_rotation(disp, 320, 480, 240, 320, 10, 20);
 
     /* Test default display */
-    lv_display_set_resolution(NULL, 32, 48);
-    lv_display_set_physical_resolution(NULL, 24, 32);
-    lv_display_set_offset(NULL, 1, 2);
+    lv_display_set_resolution(lv_display_get_default(), 32, 48);
+    lv_display_set_physical_resolution(lv_display_get_default(), 24, 32);
+    lv_display_set_offset(lv_display_get_default(), 1, 2);
     test_display_resolution_full_rotation(disp, 32, 48, 24, 32, 1, 2);
 
-    /* Test NULL default display, should not affect the display */
-    lv_display_set_default(NULL);
-    lv_display_set_resolution(NULL, 2, 3);
-    lv_display_set_physical_resolution(NULL, 4, 5);
-    lv_display_set_offset(NULL, 6, 7);
-    test_display_resolution_full_rotation(disp, 32, 48, 24, 32, 1, 2);
-    test_display_resolution_full_rotation(NULL, 0, 0, 0, 0, 0, 0);
 
     /* Restore default display */
     lv_display_set_default(disp_def);
@@ -408,6 +456,9 @@ void test_display_resolution(void)
 
 void test_display_dpi_tile_cnt_antialiasing(void)
 {
+#if LV_DRAW_DISABLE_TILED_RENDERING
+    TEST_IGNORE();
+#endif
     lv_display_t * disp_def = lv_display_get_default();
     TEST_ASSERT_NOT_NULL(disp_def);
 
@@ -418,11 +469,7 @@ void test_display_dpi_tile_cnt_antialiasing(void)
 
     /* Verify default values */
     TEST_ASSERT_EQUAL_INT32(LV_DPI_DEF, lv_display_get_dpi(disp));
-#if defined(LV_DRAW_SW_DRAW_UNIT_CNT) && (LV_DRAW_SW_DRAW_UNIT_CNT != 0)
-    TEST_ASSERT_EQUAL_INT32(LV_DRAW_SW_DRAW_UNIT_CNT, lv_display_get_tile_cnt(disp));
-#else
     TEST_ASSERT_EQUAL_INT32(1, lv_display_get_tile_cnt(disp));
-#endif
     TEST_ASSERT_EQUAL(LV_COLOR_DEPTH > 8 ? true : false, lv_display_get_antialiasing(disp));
 
     lv_display_set_dpi(disp, 80);
@@ -439,25 +486,15 @@ void test_display_dpi_tile_cnt_antialiasing(void)
     TEST_ASSERT_EQUAL_INT32(10, lv_display_get_tile_cnt(disp));
 
     /* Test default display, should same affect the display */
-    lv_display_set_dpi(NULL, 160);
-    TEST_ASSERT_EQUAL_INT32(160, lv_display_get_dpi(NULL));
-    lv_display_set_antialiasing(NULL, false);
-    TEST_ASSERT_FALSE(lv_display_get_antialiasing(NULL));
-    lv_display_set_antialiasing(NULL, true);
-    TEST_ASSERT_TRUE(lv_display_get_antialiasing(NULL));
-    lv_display_set_tile_cnt(NULL, 20);
-    TEST_ASSERT_EQUAL_INT32(20, lv_display_get_tile_cnt(NULL));
+    lv_display_set_dpi(lv_display_get_default(), 160);
+    TEST_ASSERT_EQUAL_INT32(160, lv_display_get_dpi(lv_display_get_default()));
+    lv_display_set_antialiasing(lv_display_get_default(), false);
+    TEST_ASSERT_FALSE(lv_display_get_antialiasing(lv_display_get_default()));
+    lv_display_set_antialiasing(lv_display_get_default(), true);
+    TEST_ASSERT_TRUE(lv_display_get_antialiasing(lv_display_get_default()));
+    lv_display_set_tile_cnt(lv_display_get_default(), 20);
+    TEST_ASSERT_EQUAL_INT32(20, lv_display_get_tile_cnt(lv_display_get_default()));
 
-    /* Test NULL default display, should not affect the display */
-    lv_display_set_default(NULL);
-    lv_display_set_dpi(NULL, 200);
-    TEST_ASSERT_EQUAL_INT32(LV_DPI_DEF, lv_display_get_dpi(NULL));
-    lv_display_set_antialiasing(NULL, false);
-    TEST_ASSERT_FALSE(lv_display_get_antialiasing(NULL));
-    lv_display_set_antialiasing(NULL, true);
-    TEST_ASSERT_FALSE(lv_display_get_antialiasing(NULL));
-    lv_display_set_tile_cnt(NULL, 20);
-    TEST_ASSERT_EQUAL_INT32(0, lv_display_get_tile_cnt(NULL));
 
     /* Restore default display */
     lv_display_set_default(disp_def);
@@ -516,7 +553,7 @@ void test_display_layers(void)
         lv_layer_sys(),
     };
 
-    static const lv_palette_t paletts[] = {
+    static const lv_palette_t palettes[] = {
         LV_PALETTE_RED,
         LV_PALETTE_GREEN,
         LV_PALETTE_BLUE,
@@ -534,7 +571,7 @@ void test_display_layers(void)
         lv_obj_t * obj = lv_obj_create(parents[i]);
         lv_obj_align(obj, LV_ALIGN_CENTER, 20 * i, 20 * i);
         lv_obj_set_style_opa(obj, LV_OPA_50, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(obj, lv_palette_main(paletts[i]), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(obj, lv_palette_main(palettes[i]), LV_PART_MAIN);
 
         lv_obj_t * label = lv_label_create(obj);
         lv_label_set_text_fmt(label, "%s", layer_names[i]);
@@ -546,20 +583,44 @@ void test_display_layers(void)
     lv_display_t * disp_def = lv_display_get_default();
     TEST_ASSERT_NOT_NULL(disp_def);
 
-    TEST_ASSERT_NOT_NULL(lv_display_get_screen_active(NULL));
-    TEST_ASSERT_NULL(lv_display_get_screen_prev(NULL));
-    TEST_ASSERT_NOT_NULL(lv_display_get_layer_top(NULL));
-    TEST_ASSERT_NOT_NULL(lv_display_get_layer_sys(NULL));
-    TEST_ASSERT_NOT_NULL(lv_display_get_layer_bottom(NULL));
+    TEST_ASSERT_NOT_NULL(lv_display_get_screen_active(lv_display_get_default()));
+    TEST_ASSERT_NULL(lv_display_get_screen_prev(lv_display_get_default()));
+    TEST_ASSERT_NOT_NULL(lv_display_get_layer_top(lv_display_get_default()));
+    TEST_ASSERT_NOT_NULL(lv_display_get_layer_sys(lv_display_get_default()));
+    TEST_ASSERT_NOT_NULL(lv_display_get_layer_bottom(lv_display_get_default()));
 
-    lv_display_set_default(NULL);
-    TEST_ASSERT_NULL(lv_display_get_screen_active(NULL));
-    TEST_ASSERT_NULL(lv_display_get_screen_prev(NULL));
-    TEST_ASSERT_NULL(lv_display_get_layer_top(NULL));
-    TEST_ASSERT_NULL(lv_display_get_layer_sys(NULL));
-    TEST_ASSERT_NULL(lv_display_get_layer_bottom(NULL));
 
     lv_display_set_default(disp_def);
+}
+
+void test_display_screens(void)
+{
+    lv_display_t * disp = lv_display_get_default();
+    lv_obj_t * first = lv_screen_active();
+
+    /*Only the default screen, the layers are not screens*/
+    TEST_ASSERT_EQUAL_UINT32(1, lv_display_get_screen_count(disp));
+    TEST_ASSERT_EQUAL_PTR(first, lv_display_get_screen(disp, 0));
+
+    lv_obj_t * second = lv_obj_create(NULL);
+    lv_obj_t * third = lv_obj_create(NULL);
+    TEST_ASSERT_EQUAL_UINT32(3, lv_display_get_screen_count(disp));
+    TEST_ASSERT_EQUAL_PTR(first, lv_display_get_screen(disp, 0));
+    TEST_ASSERT_EQUAL_PTR(second, lv_display_get_screen(disp, 1));
+    TEST_ASSERT_EQUAL_PTR(third, lv_display_get_screen(disp, 2));
+
+    /*Deleting a screen shifts the ones after it*/
+    lv_obj_delete(second);
+    TEST_ASSERT_EQUAL_UINT32(2, lv_display_get_screen_count(disp));
+    TEST_ASSERT_EQUAL_PTR(third, lv_display_get_screen(disp, 1));
+
+    /*Deleting every screen but the active one, from the last index down*/
+    for(uint32_t i = lv_display_get_screen_count(disp); i > 0; i--) {
+        lv_obj_t * scr = lv_display_get_screen(disp, i - 1);
+        if(scr != lv_screen_active()) lv_obj_delete(scr);
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, lv_display_get_screen_count(disp));
+    TEST_ASSERT_EQUAL_PTR(first, lv_display_get_screen(disp, 0));
 }
 
 void test_display_active_time(void)
@@ -570,15 +631,10 @@ void test_display_active_time(void)
     lv_tick_inc(1000);
     TEST_ASSERT_EQUAL_UINT32(1000, lv_display_get_inactive_time(disp_def));
 
-    lv_display_trigger_activity(NULL);
+    lv_display_trigger_activity(disp_def);
     lv_tick_inc(1000);
-    TEST_ASSERT_EQUAL_UINT32(1000, lv_display_get_inactive_time(NULL));
+    TEST_ASSERT_EQUAL_UINT32(1000, lv_display_get_inactive_time(lv_display_get_default()));
 
-    /* Test NULL default display, should not affect the display */
-    lv_display_set_default(NULL);
-    lv_display_trigger_activity(NULL);
-    lv_tick_inc(1000);
-    TEST_ASSERT_EQUAL_UINT32(2000, lv_display_get_inactive_time(NULL));
 
     lv_display_set_default(disp_def);
 }
@@ -591,28 +647,28 @@ void test_display_rotate_point(void)
 
     lv_point_t point;
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_0);
+    lv_display_set_rotation(disp, LV_ROTATION_0);
     point.x = 10;
     point.y = 20;
     lv_display_rotate_point(disp, &point);
     TEST_ASSERT_EQUAL_INT32(10, point.x);
     TEST_ASSERT_EQUAL_INT32(20, point.y);
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_90);
+    lv_display_set_rotation(disp, LV_ROTATION_90);
     point.x = 10;
     point.y = 20;
     lv_display_rotate_point(disp, &point);
     TEST_ASSERT_EQUAL_INT32(320 - 20 - 1, point.x);
     TEST_ASSERT_EQUAL_INT32(10, point.y);
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_180);
+    lv_display_set_rotation(disp, LV_ROTATION_180);
     point.x = 10;
     point.y = 20;
     lv_display_rotate_point(disp, &point);
     TEST_ASSERT_EQUAL_INT32(480 - 10 - 1, point.x);
     TEST_ASSERT_EQUAL_INT32(320 - 20 - 1, point.y);
 
-    lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
+    lv_display_set_rotation(disp, LV_ROTATION_270);
     point.x = 10;
     point.y = 20;
     lv_display_rotate_point(disp, &point);

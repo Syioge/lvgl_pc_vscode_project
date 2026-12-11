@@ -18,7 +18,7 @@
 #ifndef NANOVG_GL_H
 #define NANOVG_GL_H
 
-#include "../../lv_conf_internal.h"
+#include "../../lvgl_public.h"
 
 #if LV_USE_NANOVG
 
@@ -116,11 +116,6 @@ enum NVGimageFlagsGL {
 
 #include <math.h>
 #include "nanovg.h"
-#include "../../stdlib/lv_mem.h"
-#include "../../stdlib/lv_string.h"
-#include "../../stdlib/lv_sprintf.h"
-#include "../../misc/lv_log.h"
-#include "../../misc/lv_profiler.h"
 
 enum GLNVGuniformLoc {
     GLNVG_LOC_VIEWSIZE,
@@ -214,13 +209,14 @@ struct GLNVGfragUniforms {
         float strokeThr;
         int texType;
         int type;
+        union NVGcolor recolor;
     } s;
 };
 typedef struct GLNVGfragUniforms GLNVGfragUniforms;
 #else
 // note: after modifying layout or size of uniform array,
 // don't forget to also update the fragment shader source!
-#define NANOVG_GL_UNIFORMARRAY_SIZE 11
+#define NANOVG_GL_UNIFORMARRAY_SIZE 12
 union GLNVGfragUniforms {
     struct {
         float scissorMat[12]; // matrices are actually 3 vec4s
@@ -236,6 +232,7 @@ union GLNVGfragUniforms {
         float strokeThr;
         float texType;
         float type;
+        union NVGcolor recolor;
     } s;
     float uniformArray[NANOVG_GL_UNIFORMARRAY_SIZE][4];
 };
@@ -548,17 +545,14 @@ static int glnvg__renderCreate(void * uptr)
 #if NANOVG_GL_USE_UNIFORMBUFFER
         "#define USE_UNIFORMBUFFER 1\n"
 #else
-        "#define UNIFORMARRAY_SIZE 11\n"
+        "#define UNIFORMARRAY_SIZE 12\n"
 #endif
         "\n";
 
     static const char * fillVertShader =
         "#ifdef GL_ES\n"
-        "#if defined(NANOVG_GL3)\n"
+        /* highp is always available in a vertex shader in GLSL ES */
         " precision highp float;\n"
-        "#else\n"
-        " precision mediump float;\n"
-        "#endif\n"
         "#endif\n"
         "#ifdef NANOVG_GL3\n"
         "	uniform vec2 viewSize;\n"
@@ -593,6 +587,7 @@ static int glnvg__renderCreate(void * uptr)
         "		float strokeThr;\n"
         "		int texType;\n"
         "		int type;\n"
+        "		vec4 recolor;\n"
         "	};\n"
         "#else\n"
         "	uniform vec4 frag[UNIFORMARRAY_SIZE];\n"
@@ -618,7 +613,7 @@ static int glnvg__renderCreate(void * uptr)
 
     static const char * fillFragShader =
         "#ifdef GL_ES\n"
-        "#if defined(NANOVG_GL3)\n"
+        "#if defined(NANOVG_GL3) || defined(GL_FRAGMENT_PRECISION_HIGH)\n"
         " precision highp float;\n"
         "#else\n"
         " precision mediump float;\n"
@@ -640,6 +635,7 @@ static int glnvg__renderCreate(void * uptr)
         "		float strokeThr;\n"
         "		int texType;\n"
         "		int type;\n"
+        "		vec4 recolor;\n"
         "	};\n"
         "#else\n" // NANOVG_GL3 && !USE_UNIFORMBUFFER
         "	uniform vec4 frag[UNIFORMARRAY_SIZE];\n"
@@ -672,6 +668,7 @@ static int glnvg__renderCreate(void * uptr)
         "	#define strokeThr frag[10].y\n"
         "	#define texType int(frag[10].z)\n"
         "	#define type int(frag[10].w)\n"
+        "	#define recolor frag[11]\n"
         "#endif\n"
         "\n"
         "float sdroundrect(vec2 pt, vec2 ext, float rad) {\n"
@@ -720,11 +717,19 @@ static int glnvg__renderCreate(void * uptr)
         "#else\n"
         "		vec4 color = texture2D(tex, pt);\n"
         "#endif\n"
-        "		if (texType == 1) color = vec4(color.xyz*color.w,color.w);"
-        "		else if (texType == 2) color = vec4(color.x);"
-        "		else if (texType == 3) color.rgb = color.bgr;"  // BGR -> RGB swizzle (premultiplied)
-        "		else if (texType == 4) color = vec4(color.bgr, 1.0);"  // BGRX -> RGB with alpha=1
-        "		else if (texType == 5) color = vec4(color.bgr*color.a, color.a);"  // BGR swizzle + premultiply
+        "		int tt = texType >= 8 ? texType - 8 : texType;\n"
+        "		if (tt == 1) color = vec4(color.xyz*color.w,color.w);"
+        "		else if (tt == 2) color = vec4(color.x);"
+        "		else if (tt == 3) color.rgb = color.bgr;"  // BGR -> RGB swizzle (premultiplied)
+        "		else if (tt == 4) color = vec4(color.bgr, 1.0);"  // BGRX -> RGB with alpha=1
+        "		else if (tt == 5) color = vec4(color.bgr*color.a, color.a);"  // BGR swizzle + premultiply
+        "		if (texType >= 8) {\n"
+        "			// Clamp to a transparent border: fade out over the edge texel like bilinear filtering does.\n"
+        "			vec2 d = min(v_paintPos, extent - v_paintPos);\n"
+        "			color *= clamp(0.5 + min(d.x, d.y), 0.0, 1.0);\n"
+        "		}\n"
+        "		// Apply image recolor (premultiplied-aware) before tint/opacity.\n"
+        "		if (recolor.a > 0.0) color.rgb = mix(color.rgb, recolor.rgb*color.a, recolor.a);\n"
         "		// Apply color tint and alpha.\n"
         "		color *= innerCol;\n"
         "		// Combine alpha\n"
@@ -738,11 +743,12 @@ static int glnvg__renderCreate(void * uptr)
         "#else\n"
         "		vec4 color = texture2D(tex, ftcoord);\n"
         "#endif\n"
-        "		if (texType == 1) color = vec4(color.xyz*color.w,color.w);"
-        "		else if (texType == 2) color = vec4(color.x);"
-        "		else if (texType == 3) color.rgb = color.bgr;"  // BGR -> RGB swizzle (premultiplied)
-        "		else if (texType == 4) color = vec4(color.bgr, 1.0);"  // BGRX -> RGB with alpha=1
-        "		else if (texType == 5) color = vec4(color.bgr*color.a, color.a);"  // BGR swizzle + premultiply
+        "		int tt = texType >= 8 ? texType - 8 : texType;\n"
+        "		if (tt == 1) color = vec4(color.xyz*color.w,color.w);"
+        "		else if (tt == 2) color = vec4(color.x);"
+        "		else if (tt == 3) color.rgb = color.bgr;"  // BGR -> RGB swizzle (premultiplied)
+        "		else if (tt == 4) color = vec4(color.bgr, 1.0);"  // BGRX -> RGB with alpha=1
+        "		else if (tt == 5) color = vec4(color.bgr*color.a, color.a);"  // BGR swizzle + premultiply
         "		color *= scissor;\n"
         "		result = color * innerCol;\n"
         "	#endif\n"
@@ -1082,7 +1088,11 @@ static int glnvg__convertPaint(GLNVGcontext * gl, GLNVGfragUniforms * frag, NVGp
         else
             frag->s.texType = 2.0f;
 #endif
+        /* The shader takes texType >= 8 as texType - 8 plus NVG_IMAGE_CLAMP_TO_BORDER. */
+        if(tex->flags & NVG_IMAGE_CLAMP_TO_BORDER)
+            frag->s.texType += 8;
         //      printf("frag->texType = %d\n", frag->texType);
+        frag->s.recolor = paint->recolor;
     }
     else {
         frag->s.type = NSVG_SHADER_FILLGRAD;

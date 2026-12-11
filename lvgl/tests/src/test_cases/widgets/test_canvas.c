@@ -4,8 +4,12 @@
 #include "lv_test_init.h"
 
 #include "unity/unity.h"
+#include "draw/lv_test_deferred_draw_unit.h"
+
+#include <string.h>
 
 static lv_obj_t * g_screen_active;
+static lv_draw_buf_t * g_draw_buf;
 
 void setUp(void)
 {
@@ -14,7 +18,12 @@ void setUp(void)
 
 void tearDown(void)
 {
+    deferred_draw_unit_delete();
     lv_obj_clean(g_screen_active);
+    if(g_draw_buf) {
+        lv_draw_buf_destroy(g_draw_buf);
+        g_draw_buf = NULL;
+    }
 }
 
 static void draw_event_cb(lv_event_t * e)
@@ -46,13 +55,8 @@ void test_canvas_functions_invalidate(void)
     lv_refr_now(NULL);
     TEST_ASSERT(draw_counter == 0);
 
-    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, 100, 100, LV_COLOR_FORMAT_NATIVE);
+    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, 100, 100, LV_COLOR_FORMAT_DEFAULT);
 
-    /* test uninitialized draw buffer, it should fail.*/
-    lv_canvas_set_draw_buf(canvas, &draw_buf);
-    TEST_ASSERT_NULL(lv_canvas_get_draw_buf(canvas));
-    TEST_ASSERT_NULL(lv_canvas_get_image(canvas));
-    TEST_ASSERT_NULL(lv_canvas_get_buf(canvas));
 
     LV_DRAW_BUF_INIT_STATIC(draw_buf);
     canvas_draw_buf_reshape(&draw_buf);
@@ -411,10 +415,14 @@ void test_canvas_layer_operations(void)
     lv_refr_now(NULL);
     TEST_ASSERT_EQUAL_INT(1, draw_counter);
 
-    /* Test for secondary redrawing */
+    /* Finishing the layer again invalidates the canvas again: draws aren't tracked, so it can't know nothing changed */
     lv_canvas_finish_layer(canvas, &layer);
     lv_refr_now(NULL);
-    TEST_ASSERT_EQUAL_INT(1, draw_counter);
+    TEST_ASSERT_EQUAL_INT(2, draw_counter);
+
+    /* No redraw without a change */
+    lv_refr_now(NULL);
+    TEST_ASSERT_EQUAL_INT(2, draw_counter);
 }
 
 void test_canvas_image_operations(void)
@@ -713,56 +721,11 @@ void test_canvas_copy_buffer_partial(void)
     }
 }
 
-void test_canvas_empty_draw_buf(void)
-{
-    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
-
-    TEST_ASSERT_NULL(lv_canvas_get_draw_buf(canvas));
-    TEST_ASSERT_NULL(lv_canvas_get_image(canvas));
-    TEST_ASSERT_NULL(lv_canvas_get_buf(canvas));
-    lv_layer_t layer;
-
-    LV_DRAW_BUF_DEFINE_STATIC(src_buf, 10, 10, LV_COLOR_FORMAT_ARGB8888);
-    LV_DRAW_BUF_INIT_STATIC(src_buf);
-    canvas_draw_buf_reshape(&src_buf);
-
-    lv_canvas_copy_buf(canvas, NULL, &src_buf, NULL);
-    lv_canvas_fill_bg(canvas, lv_color_hex(0xFFFFFF), LV_OPA_COVER);
-    lv_canvas_init_layer(canvas, &layer);
-    lv_canvas_set_px(canvas, 0, 0, lv_color_hex(0x000000), LV_OPA_COVER);
-
-    lv_color32_t src_px = lv_color_to_32(lv_color_hex(0x000000), LV_OPA_0);
-    lv_color32_t dst_px = lv_canvas_get_px(canvas, 0, 0);
-    TEST_ASSERT_TRUE(lv_color32_eq(src_px, dst_px));
-
-    lv_canvas_set_palette(canvas, 0, src_px);
-    lv_canvas_finish_layer(canvas, &layer);
-}
-
-void test_canvas_out_of_area(void)
-{
-    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
-
-    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, 10, 10, LV_COLOR_FORMAT_ARGB8888);
-    LV_DRAW_BUF_INIT_STATIC(draw_buf);
-    canvas_draw_buf_reshape(&draw_buf);
-    lv_canvas_set_draw_buf(canvas, &draw_buf);
-
-    lv_color_t test_color = lv_color_hex(0x1234);
-
-    lv_canvas_set_px(canvas, -1, -1, test_color, LV_OPA_0);
-    lv_color32_t px = lv_canvas_get_px(canvas, -1, -1);
-    TEST_ASSERT_EQUAL_UINT8(0x00, px.red);
-    TEST_ASSERT_EQUAL_UINT8(0x00, px.green);
-    TEST_ASSERT_EQUAL_UINT8(0x00, px.blue);
-    TEST_ASSERT_EQUAL_UINT8(0x00, px.alpha);
-}
-
 void test_line_bigger_than_display_resolution(void)
 {
     int32_t hor_res = lv_display_get_horizontal_resolution(lv_display_get_default());
     int32_t ver_res = lv_display_get_vertical_resolution(lv_display_get_default());
-    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, LV_TEST_DISPLAY_HOR_RES + 1, LV_TEST_DISPLAY_VER_RES + 1, LV_COLOR_FORMAT_NATIVE);
+    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, LV_TEST_DISPLAY_HOR_RES + 1, LV_TEST_DISPLAY_VER_RES + 1, LV_COLOR_FORMAT_DEFAULT);
     LV_DRAW_BUF_INIT_STATIC(draw_buf);
     draw_buf.header.stride = LV_STRIDE_AUTO;
 
@@ -789,6 +752,186 @@ void test_line_bigger_than_display_resolution(void)
 
     /* Test passes if no crash occurs when drawing a line with endpoint
      * at (hor_res+1, ver_res+1) on a buffer of size (hor_res+1)x(ver_res+1)*/
+}
+
+void test_canvas_draw_sub_layer(void)
+{
+    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
+
+    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, 100, 100, LV_COLOR_FORMAT_ARGB8888);
+    LV_DRAW_BUF_INIT_STATIC(draw_buf);
+    canvas_draw_buf_reshape(&draw_buf);
+    lv_canvas_set_draw_buf(canvas, &draw_buf);
+    lv_canvas_fill_bg(canvas, lv_color_white(), LV_OPA_COVER);
+
+    lv_layer_t layer;
+    lv_canvas_init_layer(canvas, &layer);
+    TEST_ASSERT_EQUAL_PTR(lv_obj_get_display(canvas), layer.display);
+
+    lv_draw_rect_dsc_t rect_dsc;
+    lv_draw_rect_dsc_init(&rect_dsc);
+    rect_dsc.bg_color = lv_color_hex(0xFF0000);
+    rect_dsc.bg_opa = LV_OPA_COVER;
+    rect_dsc.base.drop_shadow_opa = LV_OPA_COVER;
+    rect_dsc.base.drop_shadow_blur_radius = 5;
+    lv_area_t rect_area = {30, 30, 70, 70};
+    lv_draw_rect(&layer, &rect_dsc, &rect_area);
+
+    lv_canvas_finish_layer(canvas, &layer);
+
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/canvas_dropshadow.png")
+}
+
+void test_canvas_draw_nested_sub_layer(void)
+{
+    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
+
+    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, 100, 100, LV_COLOR_FORMAT_ARGB8888);
+    LV_DRAW_BUF_INIT_STATIC(draw_buf);
+    canvas_draw_buf_reshape(&draw_buf);
+    lv_canvas_set_draw_buf(canvas, &draw_buf);
+    lv_canvas_fill_bg(canvas, lv_color_white(), LV_OPA_COVER);
+
+    lv_layer_t layer;
+    lv_canvas_init_layer(canvas, &layer);
+
+    /* A sub-layer of the canvas layer */
+    lv_area_t sub_area = {10, 10, 90, 90};
+    lv_layer_t * sub_layer = lv_draw_layer_create(&layer, LV_COLOR_FORMAT_ARGB8888, &sub_area);
+    TEST_ASSERT_NOT_NULL(sub_layer);
+
+    /* which gets a sub-layer of its own for the drop shadow */
+    lv_draw_rect_dsc_t rect_dsc;
+    lv_draw_rect_dsc_init(&rect_dsc);
+    rect_dsc.bg_color = lv_color_hex(0x0000FF);
+    rect_dsc.bg_opa = LV_OPA_COVER;
+    rect_dsc.base.drop_shadow_opa = LV_OPA_COVER;
+    rect_dsc.base.drop_shadow_blur_radius = 4;
+    lv_area_t rect_area = {35, 35, 65, 65};
+    lv_draw_rect(sub_layer, &rect_dsc, &rect_area);
+
+    /* Blend the sub-layer back into the canvas layer */
+    lv_draw_image_dsc_t layer_dsc;
+    lv_draw_image_dsc_init(&layer_dsc);
+    layer_dsc.src = sub_layer;
+    lv_draw_layer(&layer, &layer_dsc, &sub_area);
+
+    lv_canvas_finish_layer(canvas, &layer);
+
+    TEST_ASSERT_EQUAL_SCREENSHOT("widgets/canvas_nested_sub_layer.png")
+}
+
+
+#if LV_BIN_DECODER_RAM_LOAD
+/*Indexed buffers are decoded into the image cache only with RAM load*/
+static const void * cache_search_src;
+static bool cache_search_found;
+
+static void cache_search_cb(void * elem)
+{
+    lv_image_cache_data_t * data = elem;
+    if(data->src == cache_search_src) cache_search_found = true;
+}
+
+static bool image_cache_has_src(const void * src)
+{
+    lv_iter_t * iter = lv_image_cache_iter_create();
+    if(iter == NULL) return false;
+
+    cache_search_src = src;
+    cache_search_found = false;
+    lv_iter_inspect(iter, cache_search_cb);
+    lv_iter_destroy(iter);
+    return cache_search_found;
+}
+
+#endif
+
+void test_canvas_delete_drops_the_buffer_from_the_image_cache(void)
+{
+#if LV_BIN_DECODER_RAM_LOAD
+    /*#10824: an I1 buffer is decoded into the image cache, keyed by the canvas' static_buf.
+     *Deleting the canvas must drop that entry, or a new canvas at the same address reuses it.*/
+    static LV_ATTRIBUTE_MEM_ALIGN uint8_t buf[LV_DRAW_BUF_SIZE(32, 32, LV_COLOR_FORMAT_I1)];
+    lv_memzero(buf, sizeof(buf));
+
+    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
+    lv_canvas_set_buffer(canvas, buf, 32, 32, LV_COLOR_FORMAT_I1);
+    lv_canvas_set_palette(canvas, 0, lv_color32_make(0, 0, 0, 0xff));
+    lv_canvas_set_palette(canvas, 1, lv_color32_make(0xff, 0xff, 0xff, 0xff));
+    lv_refr_now(NULL);
+
+    const lv_draw_buf_t * key = lv_canvas_get_draw_buf(canvas);
+    TEST_ASSERT_TRUE(image_cache_has_src(key));
+
+    lv_obj_delete(canvas);
+    TEST_ASSERT_FALSE(image_cache_has_src(key));
+#endif
+}
+
+static void free_draw_buf_on_delete(lv_event_t * e)
+{
+    lv_draw_buf_destroy(lv_canvas_get_draw_buf(lv_event_get_current_target(e)));
+}
+
+void test_canvas_draw_buf_freed_on_delete_event(void)
+{
+    /*The canvas must not touch its buffer after the user's LV_EVENT_DELETE handler freed it*/
+    lv_draw_buf_t * draw_buf = lv_draw_buf_create(32, 32, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+    lv_draw_buf_clear(draw_buf, NULL);
+
+    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
+    lv_canvas_set_draw_buf(canvas, draw_buf);
+    lv_obj_add_event_cb(canvas, free_draw_buf_on_delete, LV_EVENT_DELETE, NULL);
+    lv_refr_now(NULL);
+
+    lv_obj_delete(canvas);
+}
+
+void test_canvas_al88_opa(void)
+{
+    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
+
+    LV_DRAW_BUF_DEFINE_STATIC(draw_buf_al88, 10, 10, LV_COLOR_FORMAT_AL88);
+    LV_DRAW_BUF_INIT_STATIC(draw_buf_al88);
+    lv_canvas_set_draw_buf(canvas, &draw_buf_al88);
+
+    lv_canvas_fill_bg(canvas, lv_color_white(), LV_OPA_50);
+    lv_color16a_t * px = lv_draw_buf_goto_xy(&draw_buf_al88, 3, 3);
+    TEST_ASSERT_EQUAL_UINT8(255, px->lumi);
+    TEST_ASSERT_EQUAL_UINT8(LV_OPA_50, px->alpha);
+
+    lv_canvas_set_px(canvas, 3, 3, lv_color_black(), LV_OPA_20);
+    TEST_ASSERT_EQUAL_UINT8(0, px->lumi);
+    TEST_ASSERT_EQUAL_UINT8(LV_OPA_20, px->alpha);
+}
+
+void test_canvas_finish_layer_waits_for_the_draw_units(void)
+{
+    lv_obj_t * canvas = lv_canvas_create(g_screen_active);
+    g_draw_buf = lv_draw_buf_create(20, 20, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+    TEST_ASSERT_NOT_NULL(g_draw_buf);
+    canvas_draw_buf_reshape(g_draw_buf);
+    lv_canvas_set_draw_buf(canvas, g_draw_buf);
+
+    deferred_draw_unit_create();
+
+    lv_layer_t layer;
+    lv_canvas_init_layer(canvas, &layer);
+
+    lv_draw_fill_dsc_t fill_dsc;
+    lv_draw_fill_dsc_init(&fill_dsc);
+    fill_dsc.color = lv_color_hex(0xff0000);
+    lv_area_t area = {0, 0, 19, 19};
+    lv_draw_fill(&layer, &fill_dsc, &area);
+
+    /*The unit only queued the fill*/
+    TEST_ASSERT_TRUE(deferred_draw_unit_has_pending());
+
+    lv_canvas_finish_layer(canvas, &layer);
+
+    /*The buffer can be read once the layer is finished*/
+    TEST_ASSERT_FALSE(deferred_draw_unit_has_pending());
 }
 
 #endif

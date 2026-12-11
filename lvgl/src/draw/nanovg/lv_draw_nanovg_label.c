@@ -17,7 +17,7 @@
 #include "../lv_draw_image_private.h"
 #include "../../misc/cache/lv_cache_entry_private.h"
 #include "../../misc/lv_pending.h"
-#include "../../libs/freetype/lv_freetype.h"
+#include "../../font/lv_font_private.h"
 
 /*********************
 *      DEFINES
@@ -42,8 +42,8 @@ typedef struct {
 *  STATIC PROTOTYPES
 **********************/
 
-static void draw_letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyph_draw_dsc,
-                           lv_draw_fill_dsc_t * fill_draw_dsc, const lv_area_t * fill_area);
+static void draw_letter_cb(lv_layer_t * layer, const lv_area_t * clip_area, lv_draw_glyph_dsc_t * glyph_draw_dsc,
+                           lv_draw_fill_dsc_t * fill_draw_dsc, const lv_area_t * fill_area, void * user_data);
 
 static void letter_cache_release_cb(void * entry, void * user_data);
 static bool letter_create_cb(letter_item_t * item, void * user_data);
@@ -93,9 +93,10 @@ void lv_draw_nanovg_label_deinit(lv_draw_nanovg_unit_t * u)
     u->letter_cache = NULL;
 }
 
-void lv_draw_nanovg_letter(lv_draw_task_t * t, const lv_draw_letter_dsc_t * dsc, const lv_area_t * coords)
+void lv_draw_nanovg_letter(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                           const lv_draw_letter_dsc_t * dsc, const lv_area_t * coords)
 {
-    LV_ASSERT_NULL(t);
+    LV_ASSERT_NULL(draw_unit);
     LV_ASSERT_NULL(dsc);
     LV_ASSERT_NULL(coords);
 
@@ -112,10 +113,10 @@ void lv_draw_nanovg_letter(lv_draw_task_t * t, const lv_draw_letter_dsc_t * dsc,
     glyph_dsc.rotation = dsc->rotation;
     glyph_dsc.pivot = dsc->pivot;
 
-    lv_draw_unit_draw_letter(t, &glyph_dsc, &(lv_point_t) {
+    lv_draw_unit_draw_letter_internal(layer, clip_area, &glyph_dsc, &(lv_point_t) {
         .x = coords->x1, .y = coords->y1
     },
-    dsc->font, dsc->unicode, draw_letter_cb);
+    dsc->font, dsc->unicode, draw_letter_cb, draw_unit);
 
     if(glyph_dsc._draw_buf) {
         lv_draw_buf_destroy(glyph_dsc._draw_buf);
@@ -125,10 +126,11 @@ void lv_draw_nanovg_letter(lv_draw_task_t * t, const lv_draw_letter_dsc_t * dsc,
     LV_PROFILER_DRAW_END;
 }
 
-void lv_draw_nanovg_label(lv_draw_task_t * t, const lv_draw_label_dsc_t * dsc, const lv_area_t * coords)
+void lv_draw_nanovg_label(lv_draw_unit_t * draw_unit, lv_layer_t * layer, const lv_area_t * clip_area,
+                          const lv_draw_label_dsc_t * dsc, const lv_area_t * coords)
 {
     LV_PROFILER_DRAW_BEGIN;
-    lv_draw_label_iterate_characters(t, dsc, coords, draw_letter_cb);
+    lv_draw_label_iterate_characters(layer, clip_area, dsc, coords, draw_letter_cb, draw_unit);
     LV_PROFILER_DRAW_END;
 }
 
@@ -136,8 +138,8 @@ void lv_draw_nanovg_label(lv_draw_task_t * t, const lv_draw_label_dsc_t * dsc, c
 *   STATIC FUNCTIONS
 **********************/
 
-static bool draw_letter_clip_areas(lv_draw_task_t * t, const lv_draw_glyph_dsc_t * dsc, lv_area_t * letter_area,
-                                   lv_area_t * cliped_area)
+static bool draw_letter_clip_areas(const lv_area_t * clip_area, const lv_draw_glyph_dsc_t * dsc,
+                                   lv_area_t * letter_area, lv_area_t * clipped_area)
 {
     *letter_area = *dsc->letter_coords;
 
@@ -158,25 +160,26 @@ static bool draw_letter_clip_areas(lv_draw_task_t * t, const lv_draw_glyph_dsc_t
         lv_area_move(letter_area, dsc->letter_coords->x1, dsc->letter_coords->y1);
     }
 
-    if(!lv_area_intersect(cliped_area, &t->clip_area, letter_area)) {
+    if(!lv_area_intersect(clipped_area, clip_area, letter_area)) {
         return false;
     }
 
     return true;
 }
 
-static void draw_letter_bitmap(lv_draw_task_t * t, const lv_draw_glyph_dsc_t * dsc, int image_handle)
+static void draw_letter_bitmap(lv_draw_unit_t * draw_unit, const lv_area_t * clip_area, const lv_draw_glyph_dsc_t * dsc,
+                               int image_handle)
 {
     LV_PROFILER_DRAW_BEGIN;
 
     lv_area_t image_area;
-    lv_area_t clip_area;
-    if(!draw_letter_clip_areas(t, dsc, &image_area, &clip_area)) {
+    lv_area_t clipped_area;
+    if(!draw_letter_clip_areas(clip_area, dsc, &image_area, &clipped_area)) {
         LV_PROFILER_DRAW_END;
         return;
     }
 
-    lv_draw_nanovg_unit_t * u = (lv_draw_nanovg_unit_t *)t->draw_unit;
+    lv_draw_nanovg_unit_t * u = (lv_draw_nanovg_unit_t *)draw_unit;
 
     if(!dsc->rotation) {
         float x = dsc->letter_coords->x1;
@@ -206,7 +209,6 @@ static inline int letter_get_image_handle(lv_draw_nanovg_unit_t * u, lv_font_gly
     letter_item_t search_key = { 0 };
     search_key.u = u;
     search_key.g_dsc = *g_dsc;
-    search_key.g_dsc.entry = NULL; /* Exclude the cache entry from the key */
 
     lv_cache_entry_t * cache_node_entry = lv_cache_acquire(u->letter_cache, &search_key, NULL);
     if(cache_node_entry == NULL) {
@@ -256,14 +258,18 @@ static bool letter_create_cb(letter_item_t * item, void * user_data)
         return false;
     }
 
-    if(!lv_font_get_glyph_bitmap(g_dsc, image_buf)) {
+    const lv_draw_buf_t * bitmap_draw_buf = (const lv_draw_buf_t *)lv_font_get_glyph_bitmap_internal(g_dsc, image_buf);
+    if(!bitmap_draw_buf) {
         LV_PROFILER_DRAW_END;
         return false;
     }
 
     LV_PROFILER_DRAW_BEGIN_TAG("nvgCreateImage");
-    item->image_handle = nvgCreateImage(item->u->vg, w, h, 0, NVG_TEXTURE_ALPHA, lv_draw_buf_goto_xy(image_buf, 0, 0));
+    item->image_handle = nvgCreateImage(item->u->vg, w, h, 0, NVG_TEXTURE_ALPHA, lv_draw_buf_goto_xy(bitmap_draw_buf, 0,
+                                                                                                     0));
     LV_PROFILER_DRAW_END_TAG("nvgCreateImage");
+
+    lv_font_glyph_release_draw_data_internal(g_dsc);
 
     LV_LOG_TRACE("image_handle: %d", item->image_handle);
     LV_PROFILER_DRAW_END;
@@ -282,19 +288,15 @@ static void letter_free_cb(letter_item_t * item, void * user_data)
 
 static lv_cache_compare_res_t letter_compare_cb(const letter_item_t * lhs, const letter_item_t * rhs)
 {
-    int cmp_res = lv_memcmp(&lhs->g_dsc, &rhs->g_dsc, sizeof(lv_font_glyph_dsc_t));
-    if(cmp_res != 0) {
-        return cmp_res > 0 ? 1 : -1;
-    }
-
-    return 0;
+    return lv_font_glyph_dsc_compare(&lhs->g_dsc, &rhs->g_dsc);
 }
 
 
-static void draw_letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyph_draw_dsc,
-                           lv_draw_fill_dsc_t * fill_draw_dsc, const lv_area_t * fill_area)
+static void draw_letter_cb(lv_layer_t * layer, const lv_area_t * clip_area, lv_draw_glyph_dsc_t * glyph_draw_dsc,
+                           lv_draw_fill_dsc_t * fill_draw_dsc, const lv_area_t * fill_area, void * user_data)
 {
-    lv_draw_nanovg_unit_t * u = (lv_draw_nanovg_unit_t *)t->draw_unit;
+    lv_draw_unit_t * draw_unit = user_data;
+    lv_draw_nanovg_unit_t * u = (lv_draw_nanovg_unit_t *)draw_unit;
 
     if(glyph_draw_dsc) {
         switch(glyph_draw_dsc->format) {
@@ -308,7 +310,7 @@ static void draw_letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyph_draw_
                         return;
                     }
 
-                    draw_letter_bitmap(t, glyph_draw_dsc, image_handle);
+                    draw_letter_bitmap(draw_unit, clip_area, glyph_draw_dsc, image_handle);
                 }
                 break;
 
@@ -319,14 +321,14 @@ static void draw_letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyph_draw_
                             return;
                         }
 
-                        /* TODO: draw_letter_outline(t, glyph_draw_dsc); */
+                        /* TODO: draw_letter_outline(draw_unit, clip_area, glyph_draw_dsc); */
                     }
                 }
                 break;
 #endif /* LV_USE_FREETYPE */
 
             case LV_FONT_GLYPH_FORMAT_IMAGE: {
-                    glyph_draw_dsc->glyph_data = lv_font_get_glyph_bitmap(glyph_draw_dsc->g, glyph_draw_dsc->_draw_buf);
+                    glyph_draw_dsc->glyph_data = lv_font_get_glyph_bitmap_internal(glyph_draw_dsc->g, glyph_draw_dsc->_draw_buf);
                     if(!glyph_draw_dsc->glyph_data) {
                         return;
                     }
@@ -336,7 +338,8 @@ static void draw_letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyph_draw_
                     image_dsc.opa = glyph_draw_dsc->opa;
                     image_dsc.src = glyph_draw_dsc->glyph_data;
                     image_dsc.rotation = glyph_draw_dsc->rotation;
-                    lv_draw_nanovg_image(t, &image_dsc, glyph_draw_dsc->letter_coords, -1);
+                    lv_draw_nanovg_image(draw_unit, layer, clip_area,
+                                         &image_dsc, glyph_draw_dsc->letter_coords, -1);
                 }
                 break;
 
@@ -349,7 +352,8 @@ static void draw_letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyph_draw_
                     border_draw_dsc.opa = glyph_draw_dsc->opa;
                     border_draw_dsc.color = glyph_draw_dsc->color;
                     border_draw_dsc.width = 1;
-                    lv_draw_nanovg_border(t, &border_draw_dsc, glyph_draw_dsc->bg_coords);
+                    lv_draw_nanovg_border(draw_unit, layer, clip_area,
+                                          &border_draw_dsc, glyph_draw_dsc->bg_coords);
                 }
                 break;
 #endif /* LV_USE_FONT_PLACEHOLDER */
@@ -360,7 +364,7 @@ static void draw_letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * glyph_draw_
     }
 
     if(fill_draw_dsc && fill_area) {
-        lv_draw_nanovg_fill(t, fill_draw_dsc, fill_area);
+        lv_draw_nanovg_fill(draw_unit, layer, clip_area, fill_draw_dsc, fill_area);
     }
 }
 
